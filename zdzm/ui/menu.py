@@ -84,29 +84,6 @@ _MENU_LINES = 0
 
 
 
-def _cursor_row():
-    """查询光标当前行（1-indexed）；终端不响应返回 None。"""
-    import select
-    import time
-    try:
-        sys.stdout.write("\033[6n")
-        sys.stdout.flush()
-        buf = ""
-        end = time.time() + 0.10
-        while time.time() < end:
-            r, _, _ = select.select([sys.stdin], [], [], 0.02)
-            if not r:
-                continue
-            ch = sys.stdin.read(1)
-            buf += ch
-            if ch == "R":
-                break
-        m = re.search(r"\033\[(\d+);\d+R", buf)
-        return int(m.group(1)) if m else None
-    except Exception:
-        return None
-
-
 def _term_rows():
     import shutil
     try:
@@ -116,27 +93,20 @@ def _term_rows():
 
 
 def place(height, first=False):
-    """把菜单放到输出流末尾，并让它贴底显示。
+    """把菜单定位到「贴底」位置。
 
-    first=True（首次进入）：输出换行把光标推到 rows-height 行，
-        触发终端自然滚动 —— 之前的输出留在上方，菜单跟在输出流后面。
-    first=False（重绘）：不动光标，由调用方上移后重画。
-
-    记录高度到 _MENU_LINES，供 clear_menu() 退出时清除。
+    用绝对行号定位（支持 clamp），比输出换行更可靠：
+      - 不会留下大片空白
+      - 不覆盖上方历史输出
+      - 不用 \033[6n 查询光标（响应会泄漏成 ^[[49;1R 乱码）
+    记录高度到 _MENU_LINES，供 clear_menu()/redraw() 清除。
     """
     global _MENU_LINES
     _MENU_LINES = height
-    if not first:
-        return
     rows = _term_rows()
-    target = max(1, rows - height)
-    cur = _cursor_row()
-    if cur is None:
-        n = max(0, rows - height - 1)
-    else:
-        n = max(0, target - cur)
-    if n:
-        sys.stdout.write("\n" * n)
+    row = max(1, rows - height)
+    sys.stdout.write("\033[%d;1H" % row)
+    sys.stdout.write("\033[J")     # 清掉即将被菜单占据的区域
     sys.stdout.flush()
 
 
