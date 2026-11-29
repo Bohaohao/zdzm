@@ -93,21 +93,14 @@ def _term_rows():
 
 
 def place(height, first=False):
-    """把菜单定位到「贴底」位置。
+    """菜单跟随输出流：进入时不做任何光标定位。
 
-    用绝对行号定位（支持 clamp），比输出换行更可靠：
-      - 不会留下大片空白
-      - 不覆盖上方历史输出
-      - 不用 \033[6n 查询光标（响应会泄漏成 ^[[49;1R 乱码）
-    记录高度到 _MENU_LINES，供 clear_menu()/redraw() 清除。
+    菜单就从上一个命令的输出位置接着往下打印。
+    如果剩余空间不够，终端会自然滚屏 —— 菜单看起来就是「贴底出现」。
+    不用 \033[6n（响应泄漏乱码），不用绝对定位（悬浮感）。
     """
     global _MENU_LINES
     _MENU_LINES = height
-    rows = _term_rows()
-    row = max(1, rows - height)
-    sys.stdout.write("\033[%d;1H" % row)
-    sys.stdout.write("\033[J")     # 清掉即将被菜单占据的区域
-    sys.stdout.flush()
 
 
 def redraw(height):

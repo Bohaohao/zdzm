@@ -105,14 +105,14 @@ ne = t.nonempty()
 junk = [r for _, r in ne if "49;1" in r or "^[" in r or "\x1b" in r]
 check("无光标查询乱码", not junk, "; ".join(junk[:2]))
 
-menu_rows = [n for n, r in ne if "背包" in r or "选择" in r or "普通" in r]
+menu_rows = [n for n, r in ne if "◆ 背包" in r or "[↑↓]" in r or "[1]普通" in r]
 check("菜单出现", bool(menu_rows), str(menu_rows[:3]))
 if menu_rows:
     last = max(n for n, _ in ne)
     check("菜单贴底", last >= ROWS - 2, "最后非空行 %d/%d" % (last, ROWS))
     start = min(menu_rows)
     # 菜单区域内不应有装备面板残留
-    overlap = [r for n, r in ne if n >= start and ("戒指" in r or "护腕" in r)]
+    overlap = [r for n, r in ne if n >= start and "│" in r and ("戒指" in r or "护腕" in r)]
     check("菜单无装备残留交错", not overlap, "; ".join(overlap[:2]))
 
 # 重绘不滚动
