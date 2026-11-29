@@ -172,7 +172,11 @@ def common_menu(p):
         rows = CP.all_of()
         n = len(rows)
         height = n + 3
-        MENU.place(height)
+        if first:
+            MENU.place(height, first=True)
+            first = False
+        else:
+            MENU.redraw(height)
         print("  " + c(_t.sym("◆") + " 通用被动", "cyan") + "   " +
               c("金币 %d" % p.get("gold", 0), "gold"))
         for i, c0 in enumerate(rows):
@@ -235,7 +239,11 @@ def _bag_loop(p, MENU):
 
         # 固定 25 行：标题 1 + 列表 20 + 分隔 1 + 按钮 2 + toast 1
         height = gear.BAG_PAGE + 5
-        MENU.place(height)
+        if first:
+            MENU.place(height, first=True)
+            first = False
+        else:
+            MENU.redraw(height)
 
         print("  " + c(_t.sym("◆") + " 背包", "cyan") + "   " +
               c("%d/%d 格   第 %d/%d 页" % (n, gear.BAG_MAX, page + 1, pages), "gray"))
@@ -539,14 +547,18 @@ def skill_menu(p):
             rows.append([k, PASSIVES[k]["name"], lv, False, st])
         return rows
 
+    first = True
     while True:
         rows = build()
         idx = 0
-        first = True
         n = len(rows)
         while True:
             height = n + 2      # 标题 1 + 技能 n + 提示 1
-            MENU.place(height)
+            if first:
+                MENU.place(height, first=True)
+                first = False
+            else:
+                MENU.redraw(height)
             detail = skill_detail(rows[idx][0], rows[idx][2] or 1)
             LW, BW = 30, 42
             inner = BW - 2
@@ -616,9 +628,14 @@ def loadout_menu(p):
     for i, k in enumerate(p["loadout"][:5]):
         slots[i] = k
     idx = 0
+    first = True
     while True:
         height = 5 + 2          # 标题 + 5 个槽 + 提示
-        MENU.place(height)
+        if first:
+            MENU.place(height, first=True)
+            first = False
+        else:
+            MENU.redraw(height)
         print("  " + c(_t.sym("◆") + " 技能装配", "cyan") + "   " + c("5 个主动槽", "gray"))
         for i in range(5):
             k = slots[i]
@@ -838,8 +855,13 @@ def create_character():
         return None
 
     CH = 8   # 标题 + 空 + 3职业 + 空 + 提示 + 留白
+    first = True
     while True:
-            MENU.place(CH)
+            if first:
+                MENU.place(CH, first=True)
+                first = False
+            else:
+                MENU.redraw(CH)
             print(c("── 创建角色 " + "─" * 42, "cyan"))
             print()
             for i, (k, cls) in enumerate(rows[:9]):

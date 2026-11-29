@@ -4,6 +4,7 @@
 非交互环境（管道/重定向）自动降级为数字输入。
 """
 import os
+import re
 import sys
 
 IS_WIN = (os.name == "nt")
@@ -83,20 +84,68 @@ _MENU_LINES = 0
 
 
 
-def place(height):
-    """把光标移到「底部贴底」的菜单顶部。不清屏。
+def _cursor_row():
+    """查询光标当前行（1-indexed）；终端不响应返回 None。"""
+    import select
+    import time
+    try:
+        sys.stdout.write("\033[6n")
+        sys.stdout.flush()
+        buf = ""
+        end = time.time() + 0.10
+        while time.time() < end:
+            r, _, _ = select.select([sys.stdin], [], [], 0.02)
+            if not r:
+                continue
+            ch = sys.stdin.read(1)
+            buf += ch
+            if ch == "R":
+                break
+        m = re.search(r"\033\[(\d+);\d+R", buf)
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
 
-    记录高度到 _MENU_LINES，供 clear_menu() 退出时清除整块区域。
+
+def _term_rows():
+    import shutil
+    try:
+        return shutil.get_terminal_size((80, 24)).lines
+    except Exception:
+        return 24
+
+
+def place(height, first=False):
+    """把菜单放到输出流末尾，并让它贴底显示。
+
+    first=True（首次进入）：输出换行把光标推到 rows-height 行，
+        触发终端自然滚动 —— 之前的输出留在上方，菜单跟在输出流后面。
+    first=False（重绘）：不动光标，由调用方上移后重画。
+
+    记录高度到 _MENU_LINES，供 clear_menu() 退出时清除。
     """
     global _MENU_LINES
     _MENU_LINES = height
-    import shutil
-    try:
-        rows = shutil.get_terminal_size((80, 24)).lines
-    except Exception:
-        rows = 24
-    row = max(1, rows - height)      # 留一行给光标，避免触发终端 scroll
-    sys.stdout.write("\033[%d;1H" % row)
+    if not first:
+        return
+    rows = _term_rows()
+    target = max(1, rows - height)
+    cur = _cursor_row()
+    if cur is None:
+        n = max(0, rows - height - 1)
+    else:
+        n = max(0, target - cur)
+    if n:
+        sys.stdout.write("\n" * n)
+    sys.stdout.flush()
+
+
+def redraw(height):
+    """重绘：上移 height 行回到菜单顶部，清掉旧内容。不清上方输出。"""
+    global _MENU_LINES
+    _MENU_LINES = height
+    sys.stdout.write("\033[%dA" % height)
+    sys.stdout.write("\033[J")
     sys.stdout.flush()
 
 
@@ -104,11 +153,7 @@ def clear_menu():
     """清除当前菜单区域（供下一级或退出时使用）。"""
     global _MENU_LINES
     if _MENU_LINES > 0:
-        import shutil
-        try:
-            rows = shutil.get_terminal_size((80, 24)).lines
-        except Exception:
-            rows = 24
+        rows = _term_rows()
         row = max(1, rows - _MENU_LINES)
         sys.stdout.write("\033[%d;1H" % row)
         sys.stdout.write("\033[J")
@@ -158,8 +203,13 @@ def menu(title, options, subtitle=None, allow_back=True):
     n = len(options)
     height = 1 + (1 if subtitle else 0) + n + 1
 
+    first = True
     while True:
-        place(height)
+        if first:
+            place(height, first=True)
+            first = False
+        else:
+            redraw(height)
         _MENU_LINES = height
         print("  " + _c("◆ " + title, "cyan"))
         if subtitle:
