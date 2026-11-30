@@ -66,15 +66,15 @@ def render(ev):
         if ev.get("overflow"):
             ov = c(" 溢出%d" % ev["overflow"], "gray")
         return "%s %s %s 普攻%s %s %s%s  (%d/%d)  %s%s" % (
-            head, c("»", "cyan"), "破妄", c(combo, "gray"),
+            head, c("»", "cyan"), c(ev.get("src_name", "破妄"), "cyan"), c(combo, "gray"),
             ev["name"], c("-%d" % ev["value"], "white"), crit,
             ev["hp_after"], ev["max_hp"],
             c("战势+%d→%d" % (gain, ev["resource"]), "blue"), ov)
 
     if k == "hurt":
         crit = c(" 暴击", "yellow") if ev["crit"] else ""
-        return "%s %s %s 抓击 破妄 %s%s  (%d/%d)" % (
-            head, c("«", "red"), ev["name"],
+        return "%s %s %s 抓击 %s %s%s  (%d/%d)" % (
+            head, c("«", "red"), ev["name"], c(ev.get("dst_name", "破妄"), "cyan"),
             c("-%d" % ev["value"], "red"), crit,
             ev["hp_after"], ev["max_hp"])
 

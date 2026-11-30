@@ -154,6 +154,21 @@ check("四职业齐全", all(any(x in r for _, r in t.nonempty())
                        for x in ("破妄", "镇界", "持明", "巡猎")), "")
 t.close()
 
+# 昵称：战斗日志与面板都显示昵称，不显示职业名
+print()
+print("=== 昵称显示 ===")
+sys.path.insert(0, ROOT)
+from zdzm.ui.log import render as render_event
+ev_hurt = {"kind":"hurt", "t":11.53, "name":"山猴", "dst_name":"TestHero",
+           "value":14, "crit":False, "hp_after":543, "max_hp":620}
+ev_atk = {"kind":"attack", "t":1.0, "name":"山猴", "src_name":"TestHero",
+          "combo":1, "crit":False, "value":43, "hp_after":304, "max_hp":380,
+          "gain":4, "resource":14, "overflow":0}
+hurt_line = render_event(ev_hurt)
+atk_line = render_event(ev_atk)
+check("hurt 日志用昵称", "TestHero" in hurt_line and "破妄" not in hurt_line, hurt_line.strip())
+check("attack 日志用昵称", "TestHero" in atk_line and "破妄" not in atk_line, atk_line.strip())
+
 print()
 print("=" * 60)
 print("通过 %d / 失败 %d" % (PASS, FAIL))

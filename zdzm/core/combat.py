@@ -182,6 +182,7 @@ class Battle:
         self._apply_poise(p, m, 1.0, dmg)
 
         self._emit("attack", src=p["id"], dst=m["id"], name=m["name"],
+                   src_name=p["name"],
                    value=dmg, crit=crit, hp_after=m["hp"], max_hp=m["max_hp"],
                    combo=seg + 1, gain=gain, overflow=overflow,
                    resource=p["resource"])
@@ -381,6 +382,7 @@ class Battle:
             return
         dmg, crit = self._deal_damage(m, p)
         self._emit("hurt", src=m["id"], dst=p["id"], name=m["name"],
+                   dst_name=p["name"],
                    value=dmg, crit=crit, hp_after=p["hp"], max_hp=p["max_hp"])
 
         if p["hp"] <= 0:

@@ -808,10 +808,12 @@ def make_logger(camp_ref, quiet=False):
 
 
 def new_player(seed=None, nickname=""):
-    p = make_player("C01", 1)
+    p = make_player("C01", 1, nickname=nickname)
     auto_learn(p)
     p["char_id"] = os.urandom(6).hex()
-    p["nickname"] = nickname.strip() or ("破妄" + p["char_id"][:4])
+    if nickname.strip():
+        p["nickname"] = nickname.strip()
+        p["name"] = nickname.strip()
     return p
 
 

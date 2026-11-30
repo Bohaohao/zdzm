@@ -11,14 +11,15 @@ from zdzm.data import classes as C
 from zdzm.data import monsters as M
 
 
-def make_player(cls_key="C01", level=1, actor_id="p1"):
+def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
     cls = C.CLASSES[cls_key]
+    disp = nickname.strip() or cls["name"]
     a = {
         "id": actor_id,
         "side": "player",
         "cls": cls_key,
-        "name": cls["name"],
-        "nickname": "",                 # 玩家自定义昵称（存档列表用）
+        "name": disp,                   # 玩家显示名 = 昵称（战斗日志等全用这个）
+        "nickname": disp,               # 存档列表用
         "level": level,
         "alive": True,
 
