@@ -764,7 +764,7 @@ seen0 = _time.time() - 3600
 c24.p["bag_seen"] = seen0
 fresh = [x for x in c24.p["bag"] if x.get("got", 0) > seen0]
 check("旧时刻看背包判新", len(fresh) == len(c24.p["bag"]), "新 %d" % len(fresh))
-c24.p["bag_seen"] = _time.time()
+c24.p["bag_seen"] = _time.time() + 0.01   # 留余量：避免与 got 落在同一瞬时
 fresh2 = [x for x in c24.p["bag"] if x.get("got", 0) > c24.p["bag_seen"]]
 check("看完后不再判新", not fresh2, "新 %d" % len(fresh2))
 try:

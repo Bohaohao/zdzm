@@ -20,7 +20,8 @@ from zdzm.core.ai import Ai
 from zdzm.core.progress import auto_learn
 from zdzm.data import classes as C
 from zdzm.data import monsters as M
-import ui.log as L
+from zdzm.ui import log as L
+from zdzm.ui import term as _t
 
 
 def main():

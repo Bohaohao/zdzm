@@ -67,3 +67,17 @@ quit         存档退出
 ```
 
 连续死亡 5 次会自动暂停推图，回提示符等你决定——系统不会替你换关或降级。
+
+## 开发 / 接手
+
+- 设计纲要与实现铁律：[`DESIGN.md`](DESIGN.md)
+- 交接说明（仓库结构、代码地图、已知缺口、第一周建议）：[`HANDOFF.md`](HANDOFF.md)
+- 易用性走查记录（63 条，已全修）：[`docs/qa/qa-report-v0.4.md`](docs/qa/qa-report-v0.4.md)
+
+改完代码跑三套测试，全绿再提交：
+
+```bash
+python3 tools/dev_selftest.py    # 逻辑 147 条
+python3 tools/dev_smoke.py       # 交互 49 条
+python3 tools/dev_screen.py      # 屏幕级 31 条（需要 pyte）
+```

@@ -254,7 +254,8 @@ class Campaign:
         """背包上限 100 格；满了自动把新拾取的卖掉。"""
         p = self.p
         if len(p["bag"]) < gear.BAG_MAX:
-            item["got"] = round(time.time(), 1)   # 背包面板据此标「新」
+            # 不 round：round 可能把时间推到当前时刻之后，导致"看完仍是新"
+            item["got"] = time.time()             # 背包面板据此标「新」
             p["bag"].append(item)
             self.save_now()
             return
