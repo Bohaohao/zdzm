@@ -854,7 +854,7 @@ def create_character():
                 return new_player(nickname="")
         return None
 
-    CH = 8   # 标题 + 空 + 3职业 + 空 + 提示 + 留白
+    CH = 1 + 1 + len(rows) + 1 + 1 + 1   # 标题+空+职业行+空+提示+留白
     first = True
     while True:
             if first:

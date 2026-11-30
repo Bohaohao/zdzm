@@ -127,6 +127,33 @@ ne = t.nonempty()
 check("退出后菜单清除", not any("普通" in r for _, r in ne), "")
 t.close()
 
+# 创建界面：上下键重绘不应重复标题
+print()
+print("=== 屏幕级：创建界面重绘 ===")
+home = os.path.expanduser("~/.zdzm")
+for f in os.listdir(home) if os.path.isdir(home) else []:
+    try:
+        os.remove(os.path.join(home, f))
+    except OSError:
+        pass
+t = VTerm()
+
+def titles():
+    return sum(1 for r in t.rows() if "── 创建角色" in r)
+
+base = titles()
+for i in range(4):
+    t.send(b"\x1b[B", 0.15)
+after_down = titles()
+for i in range(2):
+    t.send(b"\x1b[A", 0.15)
+after_up = titles()
+check("创建界面标题不重复", base == 1 and after_down == 1 and after_up == 1,
+      "初始%d ↓后%d ↑后%d" % (base, after_down, after_up))
+check("四职业齐全", all(any(x in r for _, r in t.nonempty())
+                       for x in ("破妄", "镇界", "持明", "巡猎")), "")
+t.close()
+
 print()
 print("=" * 60)
 print("通过 %d / 失败 %d" % (PASS, FAIL))
