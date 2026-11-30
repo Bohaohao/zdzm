@@ -15,6 +15,12 @@ import struct
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 测试一律用临时 HOME：绝不能清真实 ~/.zdzm（DESIGN §13.5）
+TEST_HOME = tempfile.mkdtemp(prefix="zdzm-smoke-")
+os.environ["HOME"] = TEST_HOME
+SAVE_DIR = os.path.join(TEST_HOME, ".zdzm")
+
 sys.path.insert(0, ROOT)
 
 PASS = 0
@@ -35,9 +41,9 @@ def check(name, ok, detail=""):
 class Term:
     def __init__(self, fresh=True, rows=40, cols=100):
         if fresh:
-            for f in os.listdir(os.path.expanduser("~/.zdzm")) if os.path.isdir(os.path.expanduser("~/.zdzm")) else []:
+            for f in os.listdir(SAVE_DIR) if os.path.isdir(SAVE_DIR) else []:
                 try:
-                    os.remove(os.path.join(os.path.expanduser("~/.zdzm"), f))
+                    os.remove(os.path.join(SAVE_DIR, f))
                 except OSError:
                     pass
         self.pid, self.fd = pty.fork()

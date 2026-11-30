@@ -329,6 +329,7 @@ class Campaign:
                      name=Z.get(self.stage)["name"])
             self.t = self.battle.tl.now + 1.0
             self.new_battle()
+            self.save_now()          # 通关即落盘：别让 StageClear 只活在内存里
             return
 
         self.say("stage_clear", stage=self.stage, mode=self.mode)
@@ -336,6 +337,7 @@ class Campaign:
         if self.mode in ("farm", "stage_loop"):
             self.t = self.battle.tl.now + RETRY_DELAY
             self.new_battle()
+            self.save_now()
             return
 
         nxt = Z.next_key(self.stage)
@@ -349,6 +351,7 @@ class Campaign:
             self.stage = nxt
             self.say("stage_enter", stage=nxt, name=Z.get(nxt)["name"])
         self.new_battle()
+        self.save_now()              # 通关即落盘（含篇章末停在城镇）
 
     def on_instance_clear(self):
         key = self.instance
@@ -387,6 +390,7 @@ class Campaign:
         self.mode = "town"          # 出副本，等玩家决定下一步
         self.instance = None
         self.t = self.battle.tl.now + 2.0
+        self.save_now()             # 首通奖励 / 法宝 / 套装，出了副本就得在存档里
 
     def on_instance_fail(self, reason="timeout"):
         inst = I.get(self.instance) if self.instance else None
@@ -398,6 +402,7 @@ class Campaign:
         self.instance = None
         self.instance_limit = 0
         self.t = self.battle.tl.now + 1.0
+        self.save_now()
 
     def grant_first_clear(self, inst):
         reward = inst.get("first_clear_reward")
@@ -446,11 +451,8 @@ class Campaign:
                  streak=self.death_streak, instance=in_inst,
                  gold=lost_gold, xp=lost_xp, gold_left=gold_before - lost_gold)
 
-        if self.death_streak >= MAX_DEATH_STREAK:
-            self.paused = True
-            self.say("paused", stage=self.stage, streak=self.death_streak,
-                     instance=in_inst)
-            return
+        # 先结算惩罚与复活，再判断是否暂停：
+        # 否则第 5 次死亡会"报损失但不扣"，复活状态也留在死亡态。
         p["gold"] = gold_before - lost_gold
         p["xp"] = xp_before - lost_xp
         p["alive"] = True
@@ -470,6 +472,12 @@ class Campaign:
             self.say("instance_reset", name=(I.get(self.instance) or {}).get("name", "副本"))
         self.t = self.battle.tl.now + 3.0
         self.new_battle()
+        self.save_now()
+
+        if self.death_streak >= MAX_DEATH_STREAK:
+            self.paused = True
+            self.say("paused", stage=self.stage, streak=self.death_streak,
+                     instance=in_inst)
 
     # ---------------------------------------------------------------- 主循环
     def resume(self):

@@ -5,6 +5,10 @@
 """
 import os
 import sys
+import tempfile
+
+# 测试一律用临时 HOME：绝不读写真存档（DESIGN §13.5）
+os.environ["HOME"] = tempfile.mkdtemp(prefix="zdzm-selftest-")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -323,11 +327,24 @@ _os.remove(path)
 
 # ---------------------------------------------------------------- 16. 连败暂停
 pp2 = make_player("C01", 1)
+pp2["gold"] = 10000
+pp2["xp"] = 10000
 # 用必死场景：Lv1 直接打 6-3 的蛟魔王
 camp3 = Campaign(pp2, Rng(1), mode="farm", stage="6-3")
 camp3.run(3000)
 check("连续死亡 5 次触发暂停", camp3.paused is True,
       "死亡 %d 次 streak %d" % (camp3.deaths, camp3.death_streak))
+# 第 5 次死亡不能只喊损失不扣钱：单独构造一次确定性死亡
+pz = make_player("C01", 1)
+pz["gold"] = 10000
+pz["xp"] = 0
+pz["alive"] = False
+cz = Campaign(pz, Rng(1), mode="farm", stage="1-1")
+cz.death_streak = 4
+cz.on_death()
+check("第 5 次死亡也结算惩罚并复活",
+      pz["alive"] and pz["gold"] == 9500 and cz.paused,
+      "alive=%s gold=%s paused=%s" % (pz["alive"], pz["gold"], cz.paused))
 t_before = camp3.t
 camp3.run(t_before + 600)
 check("暂停后不再推进", camp3.t == t_before, "%s -> %s" % (t_before, camp3.t))

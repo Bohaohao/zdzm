@@ -11,6 +11,7 @@ import select
 import fcntl
 import termios
 import struct
+import tempfile
 
 try:
     import pyte
@@ -19,6 +20,10 @@ except ImportError:
     sys.exit(2)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 测试一律用临时 HOME：绝不读写真实存档（DESIGN §13.5）
+os.environ["HOME"] = tempfile.mkdtemp(prefix="zdzm-screen-")
+
 ROWS, COLS = 56, 107
 PASS = FAIL = 0
 PROBLEMS = []
