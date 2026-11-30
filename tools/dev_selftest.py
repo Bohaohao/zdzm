@@ -703,6 +703,58 @@ check("满级不再升级", plc["level"] == 20, "level=%s" % plc["level"])
 check("满级经验折金币", plc["gold"] > g0 and plc["xp"] == 0,
       "gold %d→%d xp=%d" % (g0, plc["gold"], plc["xp"]))
 
+# ---------------------------------------------------------------- 24. 掉落可追溯
+import io
+import time as _time
+from contextlib import redirect_stdout
+import zdzm.cli as CLI
+
+print()
+print("=== 24. 掉落提示与背包「新」标记 ===")
+
+c24 = Campaign(make_player("C01", 3), Rng(1), mode="push", stage="1-1")
+c24.p["char_id"] = "drop_char"
+c24.p["bag"] = []
+_it = drop.make_item("HG_DROP_MOUNTAIN_COMMON", 3, Rng(2), min_quality=3)
+c24.put_bag(_it)
+check("入包记录获得时刻", _it.get("got", 0) > 0, "got=%s" % _it.get("got"))
+
+
+def mk(name, q, ilvl):
+    return {"name": name, "quality": q, "quality_name": gear.QUALITY_NAMES[q],
+            "ilvl": ilvl, "main": "atk", "value": 40, "plus": 0, "slot": "ring"}
+
+
+lg24 = CLI.BattleLogger([c24])
+buf = io.StringIO()
+with redirect_stdout(buf):
+    lg24.kill({"name": "大猩猩", "xp": 843}, 134,
+              [{"item": mk("锋锐的戒指", 3, 3), "equipped": True},
+               {"item": mk("凶戾的靴", 1, 2)}])
+line = buf.getvalue().strip()
+check("掉落行写清去处", "换上" in line and "入包" in line, line[-34:])
+check("掉落行带 ilvl", "·3" in line and "·2" in line, line[-26:])
+
+buf = io.StringIO()
+with redirect_stdout(buf):
+    lg24.kill({"name": "大猩猩", "xp": 1}, 1,
+              [{"item": mk("甲", 1, 1)}, {"item": mk("乙", 1, 1)},
+               {"item": mk("丙", 1, 1)}])
+check("多件掉落折叠", "等 1 件" in buf.getvalue(), buf.getvalue().strip()[-14:])
+
+# 背包「新」= got 晚于上次查看时刻
+seen0 = _time.time() - 3600
+c24.p["bag_seen"] = seen0
+fresh = [x for x in c24.p["bag"] if x.get("got", 0) > seen0]
+check("旧时刻看背包判新", len(fresh) == len(c24.p["bag"]), "新 %d" % len(fresh))
+c24.p["bag_seen"] = _time.time()
+fresh2 = [x for x in c24.p["bag"] if x.get("got", 0) > c24.p["bag_seen"]]
+check("看完后不再判新", not fresh2, "新 %d" % len(fresh2))
+try:
+    storage.delete("drop_char")
+except Exception:
+    pass
+
 # ---------------------------------------------------------------- 汇总
 print()
 print("通过 %d / 失败 %d" % (len(PASS), len(FAIL)))

@@ -275,6 +275,14 @@ check("窄屏技能页不超宽", not over, over[:1])
 check("窄屏标题不重复", dup == 1, "标题 %d 次" % dup)
 check("窄屏无孤立边框", not any(r.strip() in ("│", "|") for r in lines), "")
 t.send(b"q", 0.4)
+
+t.send(b"b\r", 0.9)
+lines = [r.rstrip() for r in t.rows() if r.strip()]
+over = [r for r in lines if len(r) > 60]
+check("窄屏背包不超宽", not over, over[:1])
+check("背包详情行有 ilvl", any("ilvl" in r for r in lines) or any("（空）" in r for r in lines),
+      [r.strip() for r in lines if "ilvl" in r][:1])
+t.send(b"q", 0.4)
 t.close()
 
 print()

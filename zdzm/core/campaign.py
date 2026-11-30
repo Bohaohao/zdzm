@@ -11,6 +11,8 @@ push 规则（docs/DESIGN.md §6.3）：
 存档只允许 push / farm / stage_loop / town 四种模式；
 region / region_loop / instance 都是运行态，落盘时归一化为 town。
 """
+import time
+
 from zdzm.core.combat import Battle
 from zdzm.core.ai import Ai
 from zdzm.core import state as S
@@ -252,6 +254,7 @@ class Campaign:
         """背包上限 100 格；满了自动把新拾取的卖掉。"""
         p = self.p
         if len(p["bag"]) < gear.BAG_MAX:
+            item["got"] = round(time.time(), 1)   # 背包面板据此标「新」
             p["bag"].append(item)
             self.save_now()
             return

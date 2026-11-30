@@ -21,7 +21,7 @@ PERSIST = [
     "char_id", "cls", "name", "nickname", "level", "xp", "gold",
     "skills", "passives", "loadout", "loadout_locked", "skill_points",
     "common",                                # 通用被动等级
-    "equipped", "bag", "pity", "materials",
+    "equipped", "bag", "bag_seen", "pity", "materials",
     "artifact", "artifacts_owned",
     "chapter_unlocks", "route_completion",
     "cleared", "region_clears", "instance_clears", "instance_counts",

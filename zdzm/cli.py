@@ -786,6 +786,7 @@ def _bag_loop(p):
     idx = 0
     page = 0
     toast = ""
+    seen = p.get("bag_seen") or 0        # 上次看背包的时刻，"新"= 之后捡的
     while True:
         rows_avail = MENU.capacity(7)
         page_size = max(4, min(gear.BAG_PAGE, rows_avail))
@@ -803,7 +804,9 @@ def _bag_loop(p):
 
         print("  " + c(_t.sym("◆") + " 背包", "cyan") + "   " +
               c("%d/%d 格  第 %d/%d 页  金币 %d" % (
-                  n, gear.BAG_MAX, page + 1, pages, p.get("gold", 0)), "gray"))
+                  n, gear.BAG_MAX, page + 1, pages, p.get("gold", 0)), "gray") +
+              (c("   新 %d 件" % sum(1 for x in p["bag"] if x.get("got", 0) > seen),
+                 "yellow") if any(x.get("got", 0) > seen for x in p["bag"]) else ""))
         if not page_rows:
             print(c("  （空）", "gray"))
         for i, it in enumerate(page_rows):
@@ -812,14 +815,17 @@ def _bag_loop(p):
             lock = c("锁", "gold") if it.get("locked") else " "
             _, g = gear.best_slot(p, it)
             arrow = c(_t.sym("↑"), "green") if g > 0.01 else c(_t.sym("↓"), "gray")
-            line = " %s[%2d]%s %s %s %s" % (
+            fresh = c(" 新", "yellow") if it.get("got", 0) > seen else "   "
+            line = " %s[%2d]%s %s %s %s%s" % (
                 mark, gidx, lock, arrow, pad(clip(item_line(it), 30), 30),
-                c("评分%3d" % int(gear.score(it)), "gray"))
+                c("评分%3d" % int(gear.score(it)), "gray"), fresh)
             print(c(line, "bold") if gidx == idx else line)
 
         if page_rows:
             it = bag[min(idx, len(bag) - 1)]
             extra = "ilvl %d" % it.get("ilvl", 0)
+            if it.get("got", 0) > seen:
+                extra += "  ·  刚获得"
             if it.get("src"):
                 extra += "  ·  来源 %s" % it["src"]
             if it.get("locked"):
@@ -914,6 +920,7 @@ def _bag_loop(p):
             page = min(pages - 1, page + 1)
             idx = page * page_size
         elif key in ("back", "quit"):
+            p["bag_seen"] = time.time()      # 看过就算旧，下次不再标「新」
             MENU.clear_menu()
             return
 
@@ -1018,17 +1025,25 @@ class BattleLogger:
         if not self._active():
             return
         self._decay_shown = 0
-        tag = ""
+        # 掉落逐件写清「去哪了 + 品质 + ilvl」，否则同名装备在背包里认不出来
+        got = []
         for s in settlements:
             it = s["item"]
-            if s.get("equipped"):
-                tag = "  " + c("[换上 %s]" % it["name"], "green")
-            elif it["quality"] >= 3:
-                tag = "  " + c("[%s %s]" % (it["quality_name"], it["name"]), "yellow")
+            got.append((0 if s.get("equipped") else 1, -it["quality"], it, s))
+        got.sort(key=lambda x: (x[0], x[1]))
+        tail = ""
+        for _, _, it, s in got[:2]:
+            lab = "%s %s %s ·%d" % ("换上" if s.get("equipped") else "入包",
+                                    it["quality_name"], it["name"], it.get("ilvl", 0))
+            col = "green" if s.get("equipped") else (
+                "yellow" if it["quality"] >= 3 else "gray")
+            tail += "  " + c("[" + lab + "]", col)
+        if len(got) > 2:
+            tail += c("  [等 %d 件]" % (len(got) - 2), "gray")
         print("%s %s %s 倒下  %s%s%s" % (
             self._head(), c("×", "yellow"), L.named(mon["name"]),
             c("+%d 经验" % mon.get("xp", 0), "green"),
-            c("  +%d 金" % gold, "gold") if gold else "", tag))
+            c("  +%d 金" % gold, "gold") if gold else "", tail))
 
     def say(self, kind, **kw):
         t = self._head()
