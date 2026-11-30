@@ -12,9 +12,14 @@
 """
 
 CLASSES = {
-    # unlocked=False 的职业只在创建界面展示，不可选
-    "C02": {"name": "唐僧", "unlocked": False, "note": "敬请期待"},
-    "C03": {"name": "八戒", "unlocked": False, "note": "敬请期待"},
+    # 未开放职业：来自 DESIGN.md §5「职业时间化」，只展示不可选
+    # 资源类型也按策划案写明，让玩家知道未来职业的方向
+    "C02": {"name": "镇界", "unlocked": False, "resource_name": "守势",
+            "note": "敬请期待"},
+    "C03": {"name": "持明", "unlocked": False, "resource_name": "法印",
+            "note": "敬请期待"},
+    "C04": {"name": "巡猎", "unlocked": False, "resource_name": "猎印",
+            "note": "敬请期待"},
 
     "C01": {
         "key": "C01",

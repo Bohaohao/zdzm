@@ -868,10 +868,12 @@ def create_character():
                 unlocked = cls.get("unlocked", False)
                 mark = _t.sym("▶") if i == idx else " "
                 name = cls["name"]
+                res = cls.get("resource_name") or ""
                 if unlocked:
-                    line = "  %s %s  %s" % (mark, k, name)
+                    line = "  %s %s  %-6s %s" % (mark, k, name, res)
                 else:
-                    line = "  %s %s  %s  %s" % (mark, k, name, c("（未开放）", "gray"))
+                    line = "  %s %s  %-6s %-6s %s" % (
+                        mark, k, name, res, c("（未开放）", "gray"))
                 print(c(line, "bold") if i == idx and unlocked else line)
             print()
             print(c("  ↑↓ 选择职业   回车 确认   q 返回", "gray"))
