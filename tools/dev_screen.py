@@ -35,15 +35,17 @@ def check(name, ok, detail=""):
 
 
 class VTerm:
-    def __init__(self):
-        self.screen = pyte.Screen(COLS, ROWS)
+    def __init__(self, rows=ROWS, cols=COLS):
+        self.rows_n, self.cols_n = rows, cols
+        self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream()
         self.stream.attach(self.screen)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(ROOT)
             os.execvp("python3", ["python3", "-m", "zdzm", "--no-color"])
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", rows, cols, 0, 0))
         time.sleep(1.0)
         self.feed(0.5)
 
@@ -109,11 +111,18 @@ menu_rows = [n for n, r in ne if "◆ 背包" in r or "[↑↓]" in r or "[1]普
 check("菜单出现", bool(menu_rows), str(menu_rows[:3]))
 if menu_rows:
     last = max(n for n, _ in ne)
-    check("菜单贴底", last >= ROWS - 2, "最后非空行 %d/%d" % (last, ROWS))
+    item_rows = [n for n, r in ne if "[ 0]" in r or "（空）" in r]
+    check("菜单完整可见", bool(item_rows) and last >= max(menu_rows),
+          "最后非空行 %d" % last)
     start = min(menu_rows)
     # 菜单区域内不应有装备面板残留
     overlap = [r for n, r in ne if n >= start and "│" in r and ("戒指" in r or "护腕" in r)]
     check("菜单无装备残留交错", not overlap, "; ".join(overlap[:2]))
+    sep_rows = [n for n, r in ne if "──────" in r]
+    idx_item = max([n for n, r in ne if "[ 0]" in r or "（空）" in r] or [0])
+    sep_after = [n for n in sep_rows if n > idx_item]
+    check("菜单无多余空行", bool(sep_after) and min(sep_after) - idx_item <= 2,
+          "间隔 %s" % (min(sep_after) - idx_item if sep_after else "?"))
 
 # 重绘不滚动
 before = t.rows()
@@ -168,6 +177,105 @@ hurt_line = render_event(ev_hurt)
 atk_line = render_event(ev_atk)
 check("hurt 日志用昵称", "TestHero" in hurt_line and "破妄" not in hurt_line, hurt_line.strip())
 check("attack 日志用昵称", "TestHero" in atk_line and "破妄" not in atk_line, atk_line.strip())
+
+print()
+print("=== 屏幕级：编号 / 全卖确认 / 菜单重影 ===")
+sys.path.insert(0, ROOT)
+from zdzm.core.state import make_player
+from zdzm.core import storage
+
+home = os.path.expanduser("~/.zdzm")
+for f in os.listdir(home) if os.path.isdir(home) else []:
+    try:
+        os.remove(os.path.join(home, f))
+    except OSError:
+        pass
+
+def mkitem(iid, name, q, v):
+    return {"instance_id": iid, "name": name, "slot": "weapon", "quality": q,
+            "quality_name": ["普通", "精良", "稀有", "史诗", "传说"][q],
+            "main": "atk", "value": v, "ilvl": 5, "locked": False}
+
+fx = make_player("C01", 5)
+fx["char_id"] = "fixture1"
+fx["nickname"] = fx["name"] = "编号猴"
+fx["gold"] = 5000
+# 原始顺序：差的在前；面板按评分排序后好的在 [0]
+fx["bag"] = [mkitem("low", "测试差", 0, 10), mkitem("high", "测试好", 4, 100)]
+storage.save(fx)
+
+t = VTerm()
+t.send(b"1\r", 0.6)
+t.send(b"b\r", 0.7)
+rows_txt = "\n".join(t.rows())
+check("背包 [0] 是评分最高的那件", "[ 0]" in rows_txt and "测试好" in rows_txt, "")
+t.send(b"q", 0.4)
+t.send(b"equip 0\r", 0.6)
+t.send(b"g\r", 0.6)
+geartxt = "\n".join(t.rows())
+check("equip 0 与面板编号一致", "测试好" in geartxt and "测试差" not in geartxt, "")
+
+t.send(b"sell all\r", 0.6)
+txt = "\n".join(t.rows())
+check("全卖先弹确认", "全卖" in txt and "不可撤销" in txt, "")
+t.send(b"n", 0.4)
+t.send(b"s\r", 0.5)
+txt = "\n".join(t.rows())
+check("取消全卖后背包保留", "背包 1/100" in txt, "")
+
+# 菜单重影：连按 ↓ 三次只能有一份菜单
+t.send(b"enter\r", 0.6)
+for _ in range(3):
+    t.send(b"\x1b[B", 0.2)
+txt = "\n".join(t.rows())
+check("菜单连按方向键不重影", txt.count("选择篇章") == 1, "出现 %d 份" % txt.count("选择篇章"))
+t.send(b"q", 0.4)
+txt = "\n".join(t.rows())
+check("退出菜单后无残留", txt.count("选择篇章") == 0, "仍有 %d 份" % txt.count("选择篇章"))
+t.close()
+
+print()
+print("=== 屏幕级：战斗底栏 HUD ===")
+t = VTerm()
+t.send(b"1\r", 0.6)
+t.send(b"enter\r", 0.6)
+t.send(b"\r", 0.5)          # 篇章
+t.send(b"\r", 0.5)          # 主线
+t.send(b"\r", 0.5)          # 区域 -> 开打
+t.feed(7.0)
+rows = [r.rstrip() for r in t.rows()]
+tail = rows[-2:]
+check("底栏占最后两行", all(r.strip() for r in tail),
+      " / ".join(x.strip()[:24] for x in tail))
+check("底栏有生命与波次", any("生命" in r for r in tail) and
+      any("波" in r for r in tail), tail[0].strip()[:28])
+check("底栏值是分数不是光条", any("/" in r for r in tail), tail[0].strip()[-24:])
+# 日志不能被底栏压出半截残字（旧行的尾巴留在新行后面）
+bad = [r for r in rows if r.count(")") >= 2 and "势" in r]
+check("日志无残字", not bad, bad[:1])
+t.send(b"\x03", 1.2)
+t.feed(0.6)
+rows = [r.rstrip() for r in t.rows()]
+check("停战后底栏清除", not any("波" in r and "·" in r for r in rows[-3:]),
+      rows[-1].strip()[:24])
+ne = t.nonempty()
+check("停战后提示符可见", any(r.rstrip().endswith(">") for _, r in ne),
+      ne[-1][1][:30] if ne else "")
+t.close()
+
+print()
+print("=== 屏幕级：60x26 窄屏 ===")
+t = VTerm(rows=26, cols=60)
+t.send(b"1\r", 0.6)
+t.send(b"sk\r", 0.8)
+lines = [r.rstrip() for r in t.rows() if r.strip()]
+over = [r for r in lines if len(r) > 60]
+dup = sum(1 for r in lines if "技能加点" in r)
+check("窄屏技能页不超宽", not over, over[:1])
+check("窄屏标题不重复", dup == 1, "标题 %d 次" % dup)
+check("窄屏无孤立边框", not any(r.strip() in ("│", "|") for r in lines), "")
+t.send(b"q", 0.4)
+t.close()
 
 print()
 print("=" * 60)

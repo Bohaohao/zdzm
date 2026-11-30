@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""关卡调度：farm / push 两种挂机模式。
+"""关卡调度：farm / push / 区域 / 副本。
 
 push 规则（docs/DESIGN.md §6.3）：
   1. 从当前关逐关推进
   2. 清完全部波次才算通过
   3. 死亡 = 本次挑战失败，回营地，重试本关
   4. 不做战力评估、不自动降级
-  5. 到篇章最后一关转为 farm，不跨篇章
+  5. 到 6-4（花果山篇末）停下并给篇章结算，不再无限循环
+
+存档只允许 push / farm / stage_loop / town 四种模式；
+region / region_loop / instance 都是运行态，落盘时归一化为 town。
 """
 from zdzm.core.combat import Battle
 from zdzm.core.ai import Ai
@@ -14,6 +17,7 @@ from zdzm.core import state as S
 from zdzm.core import drop
 from zdzm.core import gear
 from zdzm.core import collect as COL
+from zdzm.core import storage
 from zdzm.core.rng import Rng
 from zdzm.core.progress import auto_learn
 from zdzm.data import zones as Z
@@ -26,6 +30,8 @@ MAX_DEATH_STREAK = 5
 DEATH_GOLD_LOSS = 0.05
 DEATH_XP_LOSS = 0.05
 RETRY_DELAY = 1.0
+LEVEL_CAP = 20                 # 花果山篇上限；满级后经验折金币
+XP_TO_GOLD = 0.5               # 1 经验 → 0.5 金币
 
 
 class Campaign:
@@ -33,9 +39,13 @@ class Campaign:
                  on_event=None):
         self.p = player
         self.rng = rng
-        self.mode = mode
+        self.mode = storage.normalize_mode(mode)
         self.stage = stage or Z.first_key()
+        if self.stage not in Z.STAGES:
+            self.stage = Z.first_key()
         self.instance = None
+        self.instance_t0 = 0.0
+        self.instance_limit = 0
         self.waves = []
         self.wave = 0
         self.idx = 0
@@ -46,6 +56,9 @@ class Campaign:
         self.battle = None
         self.loot = []
         self.receipts = []
+        self.region = None
+        self.region_stages = []
+        self.region_idx = 0
         self.log_kill = log_kill
         self.say = say or (lambda kind, **kw: None)
         self.on_event = on_event
@@ -65,11 +78,13 @@ class Campaign:
         self.stage = stages[0]
         self.mode = "region"
         self.resume()
+        self.say("region_enter", name=Z.REGIONS_BY_KEY[region_key]["name"],
+                 stages=len(stages))
         self.new_battle()
         return True
 
     def farm_region(self, region_key):
-        """循环刷一个副本：必须从入口开始，打完最后阶段才算一轮。"""
+        """循环刷一个区域：必须从入口开始，打完最后阶段才算一轮。"""
         stages = Z.region_stages(region_key)
         if not stages:
             return False
@@ -82,8 +97,17 @@ class Campaign:
         self.new_battle()
         return True
 
+    def farm_stage(self, stage_key):
+        """循环刷单关。"""
+        if stage_key not in Z.STAGES:
+            return False
+        self.stage = stage_key
+        self.mode = "stage_loop"
+        self.resume()
+        self.new_battle()
+        return True
+
     def region_progress(self):
-        """当前副本进度 (已完成阶段数, 总阶段数)。"""
         if self.mode != "region":
             return 0, 0
         return self.region_idx, len(self.region_stages or [])
@@ -103,15 +127,33 @@ class Campaign:
         self.wave = 0
         self.idx = 0
         self.t = self.battle.tl.now if self.battle else self.t
+        self.instance_t0 = self.t
+        self.instance_limit = inst.get("time_limit") or 0
         self.new_battle()
-        self.say("instance_enter", name=inst["name"], level=inst["level"])
+        self.say("instance_enter", name=inst["name"], level=inst["level"],
+                 limit=self.instance_limit, waves=len(self.waves))
         return True
+
+    def instance_left(self):
+        if self.mode != "instance" or not self.instance_limit:
+            return None
+        return max(0.0, self.instance_limit - (self.battle.tl.now - self.instance_t0))
+
+    def _wave_start(self, index, total, count):
+        self.say("wave", index=index, total=total, count=count)
 
     def spawn(self):
         if self.mode == "instance":
-            inst = I.get(self.instance)
+            inst = I.get(self.instance) if self.instance else None
+            if inst is None:
+                # 坏档自愈：绝不 I.get(None)
+                self.mode = "town"
+                self.instance = None
+                return None
             while self.wave < len(self.waves):
                 w = self.waves[self.wave]
+                if self.idx == 0 and w:
+                    self._wave_start(self.wave + 1, len(self.waves), len(w))
                 if self.idx < len(w):
                     key = w[self.idx]
                     self.idx += 1
@@ -122,6 +164,8 @@ class Campaign:
         st = Z.get(self.stage)
         while self.wave < len(st["waves"]):
             w = st["waves"][self.wave]
+            if self.idx == 0 and w:
+                self._wave_start(self.wave + 1, len(st["waves"]), len(w))
             if self.idx < len(w):
                 key = w[self.idx]
                 self.idx += 1
@@ -143,8 +187,14 @@ class Campaign:
         for c in got:
             self.say("collect", name=c["name"], reward=c["reward"])
 
+    def _mark_cleared(self, stage):
+        if stage not in self.cleared:
+            self.cleared.append(stage)
+        cl = self.p.setdefault("cleared", [])
+        if stage not in cl:
+            cl.append(stage)
+
     def on_kill(self, mon):
-        # 收集计数
         reg = None
         if self.mode != "instance" and self.stage in Z.STAGES:
             reg = Z.STAGES[self.stage]["region"]
@@ -166,11 +216,12 @@ class Campaign:
             st = Z.get(self.stage)
             settlements, receipts = drop.roll(
                 self.p, st["pool"], st["level"], self.rng)
+            for s0 in settlements:
+                s0["item"]["src"] = "%s %s" % (self.stage, st["name"])
         for s in settlements:
             self.loot.append(s)
         self.receipts.extend(receipts)
 
-        # MAJOR/BOSS 掉进阶材料
         tier = mon.get("tier", "COMMON")
         mat = {"MAJOR": 1, "BOSS": 3}.get(tier, 0)
         if mat:
@@ -193,7 +244,6 @@ class Campaign:
     def save_now(self):
         """立即落盘。等级 / 技能 / 装备变动后调用。"""
         try:
-            from zdzm.core import storage
             storage.save(self.p, self)
         except Exception:
             pass
@@ -214,7 +264,7 @@ class Campaign:
         before_level = self.p["level"]
         p = self.p
         p["xp"] = p.get("xp", 0) + xp
-        while p["level"] < 60:
+        while p["level"] < LEVEL_CAP:
             need = C.xp_to_next(p["level"])
             if p["xp"] < need:
                 break
@@ -223,10 +273,22 @@ class Campaign:
             self.say("levelup", level=p["level"])
             S.recalc(p)
             auto_learn(p)
-            gear.auto_strengthen(p)
-            gear.auto_advance(p)
+            g0 = p.get("gold", 0)
+            n_str = gear.auto_strengthen(p)
+            n_adv = gear.auto_advance(p)
+            if n_str or n_adv:
+                self.say("auto_growth", strengthen=n_str, advance=n_adv,
+                         cost=g0 - p.get("gold", 0))
             p["hp"] = p["max_hp"]
             p["mp"] = p.get("max_mp", 0)
+
+        if p["level"] >= LEVEL_CAP and p["xp"] >= C.xp_to_next(LEVEL_CAP):
+            # 篇章满级：经验折金币，点数不再膨胀
+            overflow = p["xp"]
+            p["xp"] = 0
+            gold = int(overflow * XP_TO_GOLD)
+            p["gold"] = p.get("gold", 0) + gold
+            self.say("level_cap", level=LEVEL_CAP, xp=overflow, gold=gold)
 
         if p["level"] != before_level:
             self.save_now()
@@ -236,16 +298,13 @@ class Campaign:
         if self.mode == "instance":
             self.on_instance_clear()
             return
-        self.cleared.append(self.stage)
+        self._mark_cleared(self.stage)
+        self.death_streak = 0          # 只有通关才重置连败
+        self._check_collect()
+
         if self.mode in ("region", "region_loop"):
-            cl = self.p.setdefault("cleared", [])
-            if self.stage not in cl:
-                cl.append(self.stage)
-            self.death_streak = 0
-            self._check_collect()
             self.region_idx += 1
             if self.region_idx >= len(self.region_stages):
-                # 整个副本完成
                 rk = self.region
                 self.p.setdefault("region_clears", {})
                 self.p["region_clears"][rk] = self.p["region_clears"].get(rk, 0) + 1
@@ -255,7 +314,6 @@ class Campaign:
                          stages=len(self.region_stages))
                 self.t = self.battle.tl.now + 1.5
                 if self.mode == "region_loop":
-                    # 循环：从头再来
                     self.region_idx = 0
                     self.stage = self.region_stages[0]
                     self.new_battle()
@@ -269,33 +327,40 @@ class Campaign:
             self.t = self.battle.tl.now + 1.0
             self.new_battle()
             return
-        cl = self.p.setdefault("cleared", [])
-        if self.stage not in cl:
-            cl.append(self.stage)
-        self.death_streak = 0          # 只有通关才重置连败
-        self._check_collect()
+
         self.say("stage_clear", stage=self.stage, mode=self.mode)
-        if self.mode == "farm":
+
+        if self.mode in ("farm", "stage_loop"):
             self.t = self.battle.tl.now + RETRY_DELAY
             self.new_battle()
             return
+
         nxt = Z.next_key(self.stage)
         self.t = self.battle.tl.now + RETRY_DELAY
         if nxt is None:
-            self.mode = "farm"          # 篇章末尾，转循环
+            # 花果山篇末：停下给结算，不再偷偷转 farm
+            self.mode = "town"
+            self.say("chapter_clear", chapter="花果山篇",
+                     cleared=sorted(set(self.cleared)), total=len(Z.ORDER))
         else:
             self.stage = nxt
+            self.say("stage_enter", stage=nxt, name=Z.get(nxt)["name"])
         self.new_battle()
 
     def on_instance_clear(self):
         key = self.instance
-        inst = I.get(key)
+        inst = I.get(key) if key else None
+        if inst is None:
+            self.mode = "town"
+            self.instance = None
+            return
 
-        # encounter 级结算：通关时一次性 roll 通关池
+        elapsed = max(0.0, self.battle.tl.now - self.instance_t0)
         settlements, receipts = drop.roll(
             self.p, inst["pool"], inst["level"], self.rng)
         for s2 in settlements:
             it = s2["item"]
+            it["src"] = inst["name"]
             ok, old = gear.try_equip(self.p, it)
             if ok:
                 if old:
@@ -305,8 +370,6 @@ class Campaign:
                 self.put_bag(it)
         self.receipts.extend(receipts)
         self.loot.extend(settlements)
-        if self.say:
-            self.say("instance_loot", name=inst["name"], count=len(settlements))
         ic = self.p.setdefault("instance_counts", {})
         ic[key] = ic.get(key, 0) + 1
         first = key not in self.p.get("instance_clears", [])
@@ -315,10 +378,23 @@ class Campaign:
             self.grant_first_clear(inst)
         self._check_collect()
         self.say("instance_clear", name=inst["name"], first=first,
-                 reward=inst.get("first_clear_reward"))
+                 reward=inst.get("first_clear_reward"),
+                 time=elapsed, limit=self.instance_limit,
+                 loot=settlements, key=key)
         self.mode = "town"          # 出副本，等玩家决定下一步
         self.instance = None
         self.t = self.battle.tl.now + 2.0
+
+    def on_instance_fail(self, reason="timeout"):
+        inst = I.get(self.instance) if self.instance else None
+        name = inst["name"] if inst else "副本"
+        elapsed = max(0.0, self.battle.tl.now - self.instance_t0)
+        self.say("instance_fail", name=name, reason=reason, time=elapsed,
+                 limit=self.instance_limit)
+        self.mode = "town"
+        self.instance = None
+        self.instance_limit = 0
+        self.t = self.battle.tl.now + 1.0
 
     def grant_first_clear(self, inst):
         reward = inst.get("first_clear_reward")
@@ -357,15 +433,23 @@ class Campaign:
     def on_death(self):
         self.deaths += 1
         self.death_streak += 1
-        self.say("death", stage=self.stage, level=self.p["level"],
-                 streak=self.death_streak)
+        in_inst = self.mode == "instance"
+        p = self.p
+        gold_before = p.get("gold", 0)
+        xp_before = p.get("xp", 0)
+        lost_gold = int(gold_before * DEATH_GOLD_LOSS)
+        lost_xp = int(xp_before * DEATH_XP_LOSS)
+        self.say("death", stage=self.stage, level=p["level"],
+                 streak=self.death_streak, instance=in_inst,
+                 gold=lost_gold, xp=lost_xp, gold_left=gold_before - lost_gold)
+
         if self.death_streak >= MAX_DEATH_STREAK:
             self.paused = True
-            self.say("paused", stage=self.stage, streak=self.death_streak)
+            self.say("paused", stage=self.stage, streak=self.death_streak,
+                     instance=in_inst)
             return
-        p = self.p
-        p["gold"] = int(p.get("gold", 0) * (1 - DEATH_GOLD_LOSS))
-        p["xp"] = int(p.get("xp", 0) * (1 - DEATH_XP_LOSS))
+        p["gold"] = gold_before - lost_gold
+        p["xp"] = xp_before - lost_xp
         p["alive"] = True
         p["hp"] = p["max_hp"]
         p["resource"] = 0
@@ -374,7 +458,14 @@ class Campaign:
         p["casting"] = None
         p["p01_bonus"] = 0
         p["p05_meter"] = 0
-        self.t = self.battle.tl.now + 3.0      # 回营地再战
+        p["dr_buff"] = None
+        p["next_heal_at"] = 0
+        if in_inst:
+            # 副本内死亡 = 副本从第一波重来（限时继续走）
+            self.wave = 0
+            self.idx = 0
+            self.say("instance_reset", name=(I.get(self.instance) or {}).get("name", "副本"))
+        self.t = self.battle.tl.now + 3.0
         self.new_battle()
 
     # ---------------------------------------------------------------- 主循环
@@ -387,6 +478,10 @@ class Campaign:
         while self.t < until and not self.paused and self.mode != "town":
             self.battle.run(until)
             self.t = self.battle.tl.now
+            if self.mode == "instance" and self.instance_limit:
+                if self.battle.tl.now - self.instance_t0 >= self.instance_limit:
+                    self.on_instance_fail("timeout")
+                    continue
             if self.battle.cleared:
                 self.on_stage_clear()
                 continue

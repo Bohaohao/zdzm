@@ -105,18 +105,9 @@ def downgrade(p, key):
 
     只有当「已学技能的前置要求」会被破坏时才拒绝。
     """
-    cur = p["skills"].get(key) or p["passives"].get(key) or 0
-    if cur <= 0:
+    if downgrade_reason(p, key):
         return False
-
-    # 有已学技能依赖这个技能的等级吗？
-    for k, v in list(p["skills"].items()) + list(p["passives"].items()):
-        if v <= 0 or k == key:
-            continue
-        d = SKILLS.get(k) or PASSIVES.get(k) or {}
-        pre = d.get("prereq")
-        if pre and pre[0] == key and pre[1] > cur - 1:
-            return False
+    cur = p["skills"].get(key) or p["passives"].get(key) or 0
 
     if cur == 1:
         # 遗忘
@@ -135,6 +126,23 @@ def downgrade(p, key):
 
     p["skill_points"] += 1
     return True
+
+
+def downgrade_reason(p, key):
+    """不能降级时返回一句人话；可以降级返回 None。"""
+    cur = p["skills"].get(key) or p["passives"].get(key) or 0
+    if cur <= 0:
+        return "还没学过这个技能"
+    label = (SKILLS.get(key) or PASSIVES.get(key) or {}).get("name", key[-3:])
+    for k, v in list(p["skills"].items()) + list(p["passives"].items()):
+        if v <= 0 or k == key:
+            continue
+        d = SKILLS.get(k) or PASSIVES.get(k) or {}
+        pre = d.get("prereq")
+        if pre and pre[0] == key and pre[1] > cur - 1:
+            return "无法降级：%s 需要 %s 到 %d 级" % (
+                d.get("name", k[-3:]), label, pre[1])
+    return None
 
 
 def auto_learn(p):

@@ -137,8 +137,8 @@ class Battle:
                     amt = int(p["max_hp"] * heal_pct)
                     if amt > 0:
                         p["hp"] = min(p["max_hp"], p["hp"] + amt)
-                        self._emit("heal", src=p["id"], value=amt,
-                                   hp_after=p["hp"], max_hp=p["max_hp"])
+                        self._emit("heal", src=p["id"], src_name=p["name"],
+                                   value=amt, hp_after=p["hp"], max_hp=p["max_hp"])
 
         key = self.ai.choose(self, p) if self.ai else None
         if key:
@@ -182,7 +182,7 @@ class Battle:
         self._apply_poise(p, m, 1.0, dmg)
 
         self._emit("attack", src=p["id"], dst=m["id"], name=m["name"],
-                   src_name=p["name"],
+                   src_name=p["name"], dst_name=m["name"],
                    value=dmg, crit=crit, hp_after=m["hp"], max_hp=m["max_hp"],
                    combo=seg + 1, gain=gain, overflow=overflow,
                    resource=p["resource"])
@@ -305,6 +305,7 @@ class Battle:
         p["last_valid_attack_at"] = now
 
         self._emit("skill", src=p["id"], dst=m["id"], key=key, name=sk["name"],
+                   src_name=p["name"], dst_name=m["name"],
                    value=total, crits=crits, hits=sk["hits"],
                    cost=cost, gain=gain, overflow=overflow,
                    add=add_dmg, realm=p["realm"],
@@ -382,7 +383,7 @@ class Battle:
             return
         dmg, crit = self._deal_damage(m, p)
         self._emit("hurt", src=m["id"], dst=p["id"], name=m["name"],
-                   dst_name=p["name"],
+                   src_name=m["name"], dst_name=p["name"],
                    value=dmg, crit=crit, hp_after=p["hp"], max_hp=p["max_hp"])
 
         if p["hp"] <= 0:

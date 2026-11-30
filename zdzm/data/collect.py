@@ -30,7 +30,6 @@ COLLECTIONS = [
     {
         "key": "C_HG_03", "name": "洞窟清剿", "type": "region_clear",
         "region": "CAVE", "need": 1,
-        "region": "CAVE", "need": 50,
         "desc": "通关蝙蝠窟副本",
         "reward": "称号：扫穴人",
     },

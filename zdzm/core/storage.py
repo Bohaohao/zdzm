@@ -1,23 +1,54 @@
 # -*- coding: utf-8 -*-
-"""存档：本地 JSON，字段为未来云存档预留。"""
+"""存档：本地 JSON，字段为未来云存档预留。
+
+设计约束（2026-11-30 重做）：
+  1. PERSIST 是**唯一**的持久化清单，新增系统必须登记，缺一个就是丢档
+  2. 运行态（副本进度、区域进度、战斗态）一律不落盘：
+     存档只允许 push / farm / stage_loop / town 四种模式，其余归一化为 town
+  3. 读档遇到不认识的字段不报错；遇到坏 JSON 抛 SaveError，由 UI 给提示
+  4. name 与 nickname 必须同时恢复，否则战斗日志会退回职业名
+"""
 import json
 import os
 import time
 import uuid
 
 SAVE_DIR = os.path.join(os.path.expanduser("~"), ".zdzm")
-SCHEMA = 1
+SCHEMA = 2
 
+# 与战斗无关、需要跨会话保留的字段
 PERSIST = [
-    "char_id", "cls", "level", "xp", "gold",
-    "nickname",                              # 玩家自定义昵称
-    "skills", "passives", "skill_points",
+    "char_id", "cls", "name", "nickname", "level", "xp", "gold",
+    "skills", "passives", "loadout", "loadout_locked", "skill_points",
     "common",                                # 通用被动等级
-    "equipped", "bag", "pity",
+    "equipped", "bag", "pity", "materials",
+    "artifact", "artifacts_owned",
     "chapter_unlocks", "route_completion",
-    "region_clears", "collect_done", "titles",
+    "cleared", "region_clears", "instance_clears", "instance_counts",
+    "kill_region", "boss_kills",
+    "collect", "collect_done", "titles",
     "stage", "mode",
 ]
+
+# 老存档缺字段时的兜底（只补可变容器，别补标量，避免覆盖默认推导）
+DEFAULTS = {
+    "skills": {}, "passives": {}, "loadout": [], "loadout_locked": False,
+    "common": {}, "equipped": {}, "bag": [], "pity": {}, "materials": {},
+    "artifacts_owned": [], "cleared": [], "region_clears": {},
+    "instance_clears": [], "instance_counts": {}, "kill_region": {},
+    "boss_kills": {}, "collect": {}, "collect_done": [], "titles": [],
+}
+
+# 只有这四种可以安全恢复；副本 / 区域中途存档一律回城
+SAFE_MODES = ("push", "farm", "stage_loop", "town")
+
+
+class SaveError(Exception):
+    """坏档：给玩家看一句话，不要吐 traceback。"""
+
+
+def normalize_mode(mode):
+    return mode if mode in SAFE_MODES else "town"
 
 
 def save_path(char_id):
@@ -35,9 +66,12 @@ def serialize(p, campaign=None):
             d[k] = p[k]
     if campaign is not None:
         d["stage"] = campaign.stage
-        d["mode"] = campaign.mode
-        d["cleared"] = campaign.cleared
+        d["mode"] = normalize_mode(campaign.mode)
+        d["cleared"] = sorted(set((p.get("cleared") or []) + (campaign.cleared or [])))
         d["deaths"] = campaign.deaths
+    # name 兜底：老档只有 nickname
+    if not d.get("name"):
+        d["name"] = d.get("nickname") or ""
     return d
 
 
@@ -58,8 +92,14 @@ def load(char_id):
     path = save_path(char_id)
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SaveError("存档 %s 读不出来（%s）" % (char_id[:6], e))
+    if not isinstance(data, dict):
+        raise SaveError("存档 %s 格式不对" % char_id[:6])
+    return data
 
 
 def list_saves():
@@ -71,9 +111,11 @@ def list_saves():
         try:
             with open(os.path.join(SAVE_DIR, fn), encoding="utf-8") as f:
                 d = json.load(f)
+            if not isinstance(d, dict):
+                continue
             out.append({
                 "char_id": d.get("char_id", fn[:-5]),
-                "nickname": d.get("nickname", ""),
+                "nickname": d.get("nickname") or d.get("name") or "",
                 "cls": d.get("cls", "C01"),
                 "level": d.get("level", 1),
                 "stage": d.get("stage", "1-1"),
@@ -104,8 +146,23 @@ def delete_all():
 
 
 def apply(p, data):
-    """把存档写回 player。"""
+    """把存档写回 player；缺字段用默认值补齐，绝不因老档报错。"""
     for k in PERSIST:
         if k in data:
             p[k] = data[k]
+    for k, v in DEFAULTS.items():
+        if k not in p:
+            if isinstance(v, dict):
+                p[k] = dict(v)
+            elif isinstance(v, list):
+                p[k] = list(v)
+            else:
+                p[k] = v
+    # 昵称是唯一可信来源：老档没有 name，不能让它退回职业名
+    nick = (data.get("nickname") or data.get("name") or "").strip()
+    if nick:
+        p["nickname"] = nick
+        p["name"] = nick
+    if "mode" in data:
+        p["mode"] = normalize_mode(data["mode"])
     return data

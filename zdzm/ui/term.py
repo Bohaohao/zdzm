@@ -144,6 +144,31 @@ def pad(s, w):
     s = str(s)
     return s + " " * max(0, w - vw(s))
 
+
+def clip(s, w):
+    """按显示宽度截断，保留 ANSI 序列，截断后补 reset 防串色。"""
+    s = str(s)
+    out, width, i = [], 0, 0
+    while i < len(s):
+        m = ANSI_RE.match(s, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        ch = s[i]
+        rep = ch if USE_UNICODE else _SYMS.get(ch, ch)
+        cw = sum(2 if unicodedata.east_asian_width(x) in ("W", "F") else 1
+                 for x in rep)
+        if width + cw > w:
+            break
+        out.append(rep)
+        width += cw
+        i += 1
+    txt = "".join(out)
+    if COLOR and vw(s) > w:
+        txt += "\033[0m"
+    return txt
+
 def bar(cur, mx, width=14, color="green"):
     pct = 0 if mx <= 0 else max(0.0, min(1.0, cur / float(mx)))
     f = int(round(pct * width))
@@ -162,3 +187,26 @@ def info():
     """返回能力摘要，供 -v / debug 显示。"""
     return "enc=%s utf8=%s tty=%s color=%s 256=%s unicode=%s vt=%s" % (
         ENCODING or "?", UTF8_OK, IS_TTY, COLOR, HAS_256, USE_UNICODE, VT_OK)
+
+
+def set_color(on):
+    """运行期开关颜色。c() 每次读模块级 COLOR，所以这里改了就立即生效。"""
+    global COLOR
+    COLOR = bool(on)
+    return COLOR
+
+
+def size():
+    """当前终端 (列, 行)，拿不到就给 80x24。"""
+    import shutil
+    try:
+        s = shutil.get_terminal_size((80, 24))
+        return max(20, s.columns), max(8, s.lines)
+    except Exception:
+        return 80, 24
+
+
+def clear_screen():
+    """整屏清空并把光标移到左上角。"""
+    sys.stdout.write("\033[H\033[2J")
+    sys.stdout.flush()

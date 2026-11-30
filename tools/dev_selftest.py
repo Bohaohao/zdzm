@@ -246,7 +246,7 @@ from zdzm.core.campaign import Campaign
 pp = make_player("C01", 1)
 camp = Campaign(pp, Rng(1), mode="push", stage="6-4")
 camp.on_stage_clear()
-check("最后一关 push 后转为 farm", camp.mode == "farm", "实际 %s" % camp.mode)
+check("最后一关 push 后停在城镇结算", camp.mode == "town", "实际 %s" % camp.mode)
 camp2 = Campaign(pp, Rng(1), mode="push", stage="1-1")
 camp2.on_stage_clear()
 check("push 推进到下一关", camp2.stage == "1-2", "实际 %s" % camp2.stage)
@@ -608,6 +608,100 @@ check("副本次数达标解锁", any(c["key"] == "C_HG_05" for c in got4))
 # 达标后不重复解锁
 got5 = COLX.check(pc3)
 check("已完成不重复解锁", len(got5) == 0)
+
+# ---------------------------------------------------------------- 23. 存档回归
+import json as _json
+
+pz = make_player("C01", 12)
+pz["char_id"] = "regress_char"
+pz["nickname"] = pz["name"] = "回归猴"
+pz["artifact"] = "ART_HG_TIDE_SEAL"
+pz["artifacts_owned"] = ["ART_HG_TIDE_SEAL"]
+pz["materials"] = {gear.MAT_ADVANCE: 5}
+pz["skills"]["C01_A02"] = 3
+pz["loadout"] = ["C01_A01", "C01_A02"]
+pz["loadout_locked"] = True
+pz["instance_clears"] = ["dragon_old"]
+pz["instance_counts"] = {"dragon_old": 2}
+pz["kill_region"] = {"MOUNTAIN": 12}
+pz["boss_kills"] = {"niu_ren": 1}
+pz["cleared"] = ["1-1", "1-2"]
+pz["titles"] = ["称号：山野初行"]
+
+campz = Campaign(pz, Rng(1), mode="push", stage="2-1")
+campz.enter_instance("dragon_old")
+pathz = storage.save(pz, campz)
+dataz = storage.load("regress_char")
+check("副本中存档把 mode 归一化为 town", dataz["mode"] == "town",
+      "mode=%s" % dataz.get("mode"))
+
+pz2 = make_player("C01", 1)
+storage.apply(pz2, dataz)
+check("读档恢复法宝", pz2.get("artifact") == "ART_HG_TIDE_SEAL")
+check("读档恢复法宝列表", pz2.get("artifacts_owned") == ["ART_HG_TIDE_SEAL"])
+check("读档恢复材料", pz2.get("materials", {}).get(gear.MAT_ADVANCE) == 5)
+check("读档恢复装配", pz2.get("loadout") == ["C01_A01", "C01_A02"])
+check("读档恢复装配锁", pz2.get("loadout_locked") is True)
+check("读档恢复副本记录", pz2.get("instance_clears") == ["dragon_old"]
+      and pz2.get("instance_counts", {}).get("dragon_old") == 2)
+check("读档恢复击杀/首领", pz2.get("kill_region", {}).get("MOUNTAIN") == 12
+      and pz2.get("boss_kills", {}).get("niu_ren") == 1)
+check("读档恢复昵称到 name", pz2.get("name") == "回归猴")
+check("读档恢复通关列表", pz2.get("cleared") == ["1-1", "1-2"])
+
+# 用读档后的数据重建 Campaign：不允许抛异常
+try:
+    campz2 = Campaign(pz2, Rng(1), mode=dataz["mode"], stage=dataz["stage"])
+    ok_reload = True
+except Exception as e:
+    ok_reload = False
+    campz2 = None
+check("副本中存档重开不崩", ok_reload)
+
+# 老档最坏情况：mode=instance 但没有 instance 字段
+pbad = make_player("C01", 5)
+pbad["char_id"] = "regress_bad"
+storage.save(pbad)
+bad_data = storage.load("regress_bad")
+bad_data["mode"] = "instance"
+with open(storage.save_path("regress_bad"), "w", encoding="utf-8") as f:
+    _json.dump(bad_data, f)
+bad_data = storage.load("regress_bad")
+pbad2 = make_player("C01", 1)
+storage.apply(pbad2, bad_data)
+check("坏档 mode=instance 被归一化", pbad2["mode"] == "town", pbad2["mode"])
+try:
+    badcamp = Campaign(pbad2, Rng(1), mode=pbad2["mode"], stage="1-1")
+    badcamp.mode = "instance"
+    badcamp.instance = None
+    got = badcamp.spawn()
+    ok_bad = got is None and badcamp.mode == "town"
+except Exception:
+    ok_bad = False
+check("spawn 不会 I.get(None)", ok_bad)
+for _cid in ("regress_char", "regress_bad"):
+    storage.delete(_cid)
+
+# 副本限时：超时判失败
+pt = make_player("C01", 20)
+ct = Campaign(pt, Rng(1), mode="push", stage="1-1")
+ct.enter_instance("dragon_old")
+ct.battle.over = True          # 冻结战斗，只验证计时判定
+ct.battle.tl.now = ct.instance_t0 + ct.instance_limit + 1
+ct.t = ct.battle.tl.now
+ct.run(ct.t + 1)
+check("副本超时判失败并回城", ct.mode == "town" and ct.instance is None,
+      "mode=%s" % ct.mode)
+
+# 满级经验折金币
+plc = make_player("C01", 20)
+plc["char_id"] = "x"
+campcap = Campaign(plc, Rng(1), mode="push", stage="1-1")
+g0 = plc["gold"]
+campcap.gain_xp(10 ** 7)
+check("满级不再升级", plc["level"] == 20, "level=%s" % plc["level"])
+check("满级经验折金币", plc["gold"] > g0 and plc["xp"] == 0,
+      "gold %d→%d xp=%d" % (g0, plc["gold"], plc["xp"]))
 
 # ---------------------------------------------------------------- 汇总
 print()
