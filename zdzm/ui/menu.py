@@ -80,8 +80,65 @@ def _read_key_unix():
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-_MENU_LINES = 0
 
+
+
+# ---------------------------------------------------------------- 渲染行数自动计数
+# 菜单高度不再写死：begin() 开始计数，settle() 记录真实打印行数，
+# 下次 begin() 按这个行数回退。数据行数变了自动跟上，不用手改常量。
+_COUNTER = None
+
+
+class _LineCounter:
+    """透传到真 stdout，同时统计写入的换行数。"""
+
+    def __init__(self, real):
+        self._real = real
+        self.lines = 0
+
+    def write(self, text):
+        self.lines += str(text).count("\n")
+        return self._real.write(text)
+
+    def flush(self):
+        return self._real.flush()
+
+    def isatty(self):
+        return self._real.isatty()
+
+    def fileno(self):
+        return self._real.fileno()
+
+    @property
+    def encoding(self):
+        return self._real.encoding
+
+    @property
+    def errors(self):
+        return self._real.errors
+
+
+def begin():
+    """开始一次渲染：重绘时先回退到上次菜单顶部。"""
+    global _COUNTER, _MENU_LINES
+    if _MENU_LINES > 0:
+        sys.stdout.write("\033[%dA" % _MENU_LINES)
+        sys.stdout.write("\033[J")
+        sys.stdout.flush()
+    _COUNTER = _LineCounter(sys.stdout)
+    sys.stdout = _COUNTER
+
+
+def settle():
+    """结束渲染，返回并记住本次实际打印的行数。"""
+    global _COUNTER, _MENU_LINES
+    if _COUNTER is None:
+        return 0
+    n = _COUNTER.lines
+    sys.stdout = _COUNTER._real
+    _COUNTER = None
+    _MENU_LINES = n
+    return n
 
 
 def _term_rows():
@@ -92,36 +149,13 @@ def _term_rows():
         return 24
 
 
-def place(height, first=False):
-    """菜单跟随输出流：进入时不做任何光标定位。
-
-    菜单就从上一个命令的输出位置接着往下打印。
-    如果剩余空间不够，终端会自然滚屏 —— 菜单看起来就是「贴底出现」。
-    不用 \033[6n（响应泄漏乱码），不用绝对定位（悬浮感）。
-    """
-    global _MENU_LINES
-    _MENU_LINES = height
-
-
-def redraw(height):
-    """重绘：上移 height 行回到菜单顶部，清掉旧内容。不清上方输出。"""
-    global _MENU_LINES
-    _MENU_LINES = height
-    sys.stdout.write("\033[%dA" % height)
-    sys.stdout.write("\033[J")
-    sys.stdout.flush()
-
-
 def clear_menu():
-    """清除当前菜单区域（供下一级或退出时使用）。"""
+    """清除当前菜单区域。按实际记录的行数回退，不写死。"""
     global _MENU_LINES
     if _MENU_LINES > 0:
-        rows = _term_rows()
-        row = max(1, rows - _MENU_LINES)
-        sys.stdout.write("\033[%d;1H" % row)
+        sys.stdout.write("\033[%dA" % _MENU_LINES)
         sys.stdout.write("\033[J")
         sys.stdout.flush()
-        _MENU_LINES = 0
 
 
 def menu(title, options, subtitle=None, allow_back=True):
@@ -166,14 +200,8 @@ def menu(title, options, subtitle=None, allow_back=True):
     n = len(options)
     height = 1 + (1 if subtitle else 0) + n + 1
 
-    first = True
     while True:
-        if first:
-            place(height, first=True)
-            first = False
-        else:
-            redraw(height)
-        _MENU_LINES = height
+        begin()
         print("  " + _c("◆ " + title, "cyan"))
         if subtitle:
             print("  " + _c(subtitle, "gray"))

@@ -166,17 +166,11 @@ def common_menu(p):
         return
 
     idx = 0
-    first = True
     toast = ""
     while True:
+        MENU.begin()
         rows = CP.all_of()
         n = len(rows)
-        height = n + 3
-        if first:
-            MENU.place(height, first=True)
-            first = False
-        else:
-            MENU.redraw(height)
         print("  " + c(_t.sym("◆") + " 通用被动", "cyan") + "   " +
               c("金币 %d" % p.get("gold", 0), "gold"))
         for i, c0 in enumerate(rows):
@@ -190,7 +184,7 @@ def common_menu(p):
             print(c(line, "bold") if i == idx else line)
         print(c("  ↑↓ 选择   回车 升级   q 返回" if not toast else "  " + toast,
                 "gray" if not toast else "green"))
-        sys.stdout.flush()
+        MENU.settle()
         toast = ""
 
         key = MENU._read_key()
@@ -222,10 +216,10 @@ def bag_menu(p):
 def _bag_loop(p, MENU):
     idx = 0
     page = 0
-    first = True
     toast = ""
 
     while True:
+        MENU.begin()
         bag = gear.sorted_bag(p)
         n = len(bag)
         pages = max(1, (n + gear.BAG_PAGE - 1) // gear.BAG_PAGE)
@@ -236,14 +230,6 @@ def _bag_loop(p, MENU):
             idx = start
         if idx >= start + len(rows):
             idx = start + max(0, len(rows) - 1)
-
-        # 固定 25 行：标题 1 + 列表 20 + 分隔 1 + 按钮 2 + toast 1
-        height = gear.BAG_PAGE + 5
-        if first:
-            MENU.place(height, first=True)
-            first = False
-        else:
-            MENU.redraw(height)
 
         print("  " + c(_t.sym("◆") + " 背包", "cyan") + "   " +
               c("%d/%d 格   第 %d/%d 页" % (n, gear.BAG_MAX, page + 1, pages), "gray"))
@@ -269,7 +255,7 @@ def _bag_loop(p, MENU):
         print(c("  [1]普通 [2]精良 [3]稀有 [4]史诗 [5]传说 [a]全卖 [w]换装", "gray"))
         # 固定宽度，避免短 toast 残留上一次的长文本
         print(c("  " + pad(toast, 56), "green") if toast else " " * 58)
-        sys.stdout.flush()
+        MENU.settle()
         toast = ""
 
         key = MENU._read_key()
@@ -547,18 +533,12 @@ def skill_menu(p):
             rows.append([k, PASSIVES[k]["name"], lv, False, st])
         return rows
 
-    first = True
     while True:
         rows = build()
         idx = 0
         n = len(rows)
         while True:
-            height = n + 2      # 标题 1 + 技能 n + 提示 1
-            if first:
-                MENU.place(height, first=True)
-                first = False
-            else:
-                MENU.redraw(height)
+            MENU.begin()
             detail = skill_detail(rows[idx][0], rows[idx][2] or 1)
             LW, BW = 30, 42
             inner = BW - 2
@@ -591,7 +571,7 @@ def skill_menu(p):
                 line = pad(left, LW) + (box[i] if i < len(box) else "")
                 print(c(line, "bold") if i == idx else line)
             print(c("  ↑↓ 选择   回车 学习/升级   d 降级   q 返回", "gray"))
-            sys.stdout.flush()
+            MENU.settle()
 
             key = MENU._read_key()
             if key == "up":
@@ -628,14 +608,8 @@ def loadout_menu(p):
     for i, k in enumerate(p["loadout"][:5]):
         slots[i] = k
     idx = 0
-    first = True
     while True:
-        height = 5 + 2          # 标题 + 5 个槽 + 提示
-        if first:
-            MENU.place(height, first=True)
-            first = False
-        else:
-            MENU.redraw(height)
+        MENU.begin()
         print("  " + c(_t.sym("◆") + " 技能装配", "cyan") + "   " + c("5 个主动槽", "gray"))
         for i in range(5):
             k = slots[i]
@@ -644,7 +618,7 @@ def loadout_menu(p):
             line = "  %s [%d] %-10s" % (mark, i + 1, name)
             print(c(line, "bold") if i == idx else line)
         print(c("  ↑↓ 选择槽位   回车 更换   d 卸下   q 返回", "gray"))
-        sys.stdout.flush()
+        MENU.settle()
 
         key = MENU._read_key()
         if key == "up":
@@ -854,14 +828,8 @@ def create_character():
                 return new_player(nickname="")
         return None
 
-    CH = 1 + 1 + len(rows) + 1 + 1 + 1   # 标题+空+职业行+空+提示+留白
-    first = True
     while True:
-            if first:
-                MENU.place(CH, first=True)
-                first = False
-            else:
-                MENU.redraw(CH)
+            MENU.begin()
             print(c("── 创建角色 " + "─" * 42, "cyan"))
             print()
             for i, (k, cls) in enumerate(rows[:9]):
@@ -878,7 +846,7 @@ def create_character():
             print()
             print(c("  ↑↓ 选择职业   回车 确认   q 返回", "gray"))
             print("")
-            sys.stdout.flush()
+            MENU.settle()
 
             key = MENU._read_key()
             if key in ("back", "quit"):
