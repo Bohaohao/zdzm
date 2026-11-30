@@ -52,7 +52,8 @@ HAS_256 = (IS_TTY and not IS_WIN and TERM != "dumb"
            and ("256color" in TERM or TERM in ("xterm", "screen", "tmux", "rxvt")))
 
 # 颜色总开关
-COLOR = IS_TTY and not NO_COLOR and TERM != "dumb"
+_COLOR_ALLOWED = IS_TTY and not NO_COLOR and TERM != "dumb"
+COLOR = _COLOR_ALLOWED
 
 # ---------------------------------------------------------------- 颜色表
 # 键 -> (256色序列, 16色序列)；降级时取 16 色
@@ -192,7 +193,7 @@ def info():
 def set_color(on):
     """运行期开关颜色。c() 每次读模块级 COLOR，所以这里改了就立即生效。"""
     global COLOR
-    COLOR = bool(on)
+    COLOR = bool(on) and _COLOR_ALLOWED
     return COLOR
 
 

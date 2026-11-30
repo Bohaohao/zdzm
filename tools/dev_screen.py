@@ -5,6 +5,7 @@
 """
 import os
 import sys
+import re
 import time
 import pty
 import select
@@ -40,7 +41,7 @@ def check(name, ok, detail=""):
 
 
 class VTerm:
-    def __init__(self, rows=ROWS, cols=COLS):
+    def __init__(self, rows=ROWS, cols=COLS, color_term=None):
         self.rows_n, self.cols_n = rows, cols
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream()
@@ -48,7 +49,14 @@ class VTerm:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(ROOT)
-            os.execvp("python3", ["python3", "-m", "zdzm", "--no-color"])
+            args = ["python3", "-m", "zdzm"]
+            if color_term is None:
+                args.append("--no-color")
+            else:
+                os.environ["TERM"] = color_term
+                os.environ.pop("NO_COLOR", None)
+                os.environ.pop("ZDZM_NO_COLOR", None)
+            os.execvp("python3", args)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
                     struct.pack("HHHH", rows, cols, 0, 0))
         time.sleep(1.0)
@@ -75,6 +83,13 @@ class VTerm:
     def rows(self):
         return self.screen.display
 
+    def fg_at(self, text, after=""):
+        for y, row in enumerate(self.rows()):
+            i = row.find(after + text)
+            if i >= 0:
+                return self.screen.buffer[y][vw(row[:i]) + vw(after)].fg
+        return None
+
     def nonempty(self):
         return [(i + 1, r.rstrip()) for i, r in enumerate(self.rows()) if r.strip()]
 
@@ -85,6 +100,20 @@ class VTerm:
             os.waitpid(self.pid, 0)
         except Exception:
             pass
+
+
+def check_help(t, size):
+    output = t.send(b"help\r", 0.35).decode("utf-8", "replace").splitlines()
+    screen = t.rows()
+    check(size + "帮助列出显示设置、详情操作与手动扣费",
+          any("gear / g" in r and "词条、套装和材料" in r for r in output)
+          and any("bag / b" in r and "看词条" in r and "编号 0 起同 equip" in r for r in output)
+          and any("skills / sk" in r and "d 降级" in r for r in output)
+          and any("wearbest" in r and "只换能提升战力的装备" in r for r in output)
+          and any("setting" in r and "切换朴素／色彩模式" in r for r in output)
+          and any("strengthen 武器" in r and "只花金币" in r for r in screen)
+          and any("advance 武器" in r and "金币和 3 材料" in r for r in screen)
+          and any("确认后才扣费" in r and "升级不会自动强化或进阶" in r for r in screen))
 
 
 # 准备一个存档
@@ -106,6 +135,7 @@ check("s 面板完整", any("攻击" in r for _, r in ne) and any("生命" in r 
 t.send(b"g\r", 0.6)
 ne = t.nonempty()
 check("g 面板完整", any("装备" in r for _, r in ne) and any("戒指" in r for _, r in ne), "")
+t.send(b"q", 0.4)
 
 t.send(b"b\r", 0.7)
 ne = t.nonempty()
@@ -123,11 +153,7 @@ if menu_rows:
     # 菜单区域内不应有装备面板残留
     overlap = [r for n, r in ne if n >= start and "│" in r and ("戒指" in r or "护腕" in r)]
     check("菜单无装备残留交错", not overlap, "; ".join(overlap[:2]))
-    sep_rows = [n for n, r in ne if "──────" in r]
-    idx_item = max([n for n, r in ne if "[ 0]" in r or "（空）" in r] or [0])
-    sep_after = [n for n in sep_rows if n > idx_item]
-    check("菜单无多余空行", bool(sep_after) and min(sep_after) - idx_item <= 2,
-          "间隔 %s" % (min(sep_after) - idx_item if sep_after else "?"))
+    check("空背包仍有获取提示", any("击败敌人获取装备" in r for _, r in ne))
 
 # 重绘不滚动
 before = t.rows()
@@ -188,6 +214,7 @@ print("=== 屏幕级：编号 / 全卖确认 / 菜单重影 ===")
 sys.path.insert(0, ROOT)
 from zdzm.core.state import make_player
 from zdzm.core import storage
+from zdzm.ui.term import vw
 
 home = os.path.expanduser("~/.zdzm")
 for f in os.listdir(home) if os.path.isdir(home) else []:
@@ -213,12 +240,23 @@ t = VTerm()
 t.send(b"1\r", 0.6)
 t.send(b"b\r", 0.7)
 rows_txt = "\n".join(t.rows())
-check("背包 [0] 是评分最高的那件", "[ 0]" in rows_txt and "测试好" in rows_txt, "")
+check("无色模式保留静态编号、品质文字并标出空槽",
+      "[ 0] 测试好" in rows_txt and "当前穿戴 · 武器" in rows_txt and "未装备" in rows_txt
+      and t.fg_at("测试好", after="[ 0] ") == "default"
+      and t.fg_at("传说", after="品质 ") == "default")
 t.send(b"q", 0.4)
 t.send(b"equip 0\r", 0.6)
 t.send(b"g\r", 0.6)
 geartxt = "\n".join(t.rows())
 check("equip 0 与面板编号一致", "测试好" in geartxt and "测试差" not in geartxt, "")
+t.send(b"q", 0.4)
+t.send(b"setting\r", 0.3)
+forced = t.send(b"2", 0.3)
+t.send(b"g\r", 0.35)
+check("--no-color 优先于设置中的色彩模式",
+      "本次仍以朴素模式显示" in forced.decode("utf-8", "replace")
+      and t.fg_at("测试好", after="│ ") == "default")
+t.send(b"q", 0.3)
 
 t.send(b"sell all\r", 0.6)
 txt = "\n".join(t.rows())
@@ -269,26 +307,190 @@ check("停战后提示符可见", any(r.rstrip().endswith(">") for _, r in ne),
 t.close()
 
 print()
-print("=== 屏幕级：60x26 窄屏 ===")
-t = VTerm(rows=26, cols=60)
-t.send(b"1\r", 0.6)
-t.send(b"sk\r", 0.8)
-lines = [r.rstrip() for r in t.rows() if r.strip()]
-over = [r for r in lines if len(r) > 60]
-dup = sum(1 for r in lines if "技能加点" in r)
-check("窄屏技能页不超宽", not over, over[:1])
-check("窄屏标题不重复", dup == 1, "标题 %d 次" % dup)
-check("窄屏无孤立边框", not any(r.strip() in ("│", "|") for r in lines), "")
-t.send(b"q", 0.4)
+print("=== 屏幕级：装备、背包与技能详情 ===")
 
-t.send(b"b\r", 0.9)
-lines = [r.rstrip() for r in t.rows() if r.strip()]
-over = [r for r in lines if len(r) > 60]
-check("窄屏背包不超宽", not over, over[:1])
-check("背包详情行有 ilvl", any("ilvl" in r for r in lines) or any("（空）" in r for r in lines),
-      [r.strip() for r in lines if "ilvl" in r][:1])
-t.send(b"q", 0.4)
-t.close()
+fx["equipped"]["weapon"] = dict(mkitem("worn", "已穿长兵" + "远" * 28 + "收尾铭文", 4, 100), plus=5, affixes=[
+    {"stat": "crit", "quality": 0, "value": 0.8}, {"stat": "aps_pct", "quality": 4, "value": 3.5},
+    {"stat": "lifesteal_pct", "quality": 3, "value": 2.7},
+    {"stat": "atk", "quality": 2, "value": 6}, {"stat": "atk", "quality": 0, "value": 3},
+])
+fx["equipped"]["helm"] = dict(mkitem("helm", "测试盔", 2, 28), slot="helm", main="def")
+fx["equipped"]["body"] = dict(mkitem("body", "测试甲", 4, 35), slot="body", main="def",
+                            affixes=[{"stat": "dr_pct", "quality": 4, "value": 2.5} for _ in range(5)])
+fx["equipped"]["amulet"] = dict(mkitem("amulet", "测试项链", 2, 40), slot="amulet", main="hp",
+                              affixes=[{"stat": "lifesteal_pct", "quality": 4, "value": 3.5}
+                                       for _ in range(3)])
+fx["bag"][1]["src"] = "2-3 瀑布台"
+fx["bag"][1]["value"] = 111  # 排序评分高于已穿武器，实际战力更低。
+fx["bag"][1]["affixes"] = [
+    {"stat": "atk", "quality": 2, "value": 6}, {"stat": "aps_pct", "quality": 0, "value": 1.2},
+    {"stat": "lifesteal_pct", "quality": 4, "value": 3.2}, {"stat": "crit", "quality": 1, "value": 1.2},
+    {"stat": "atk", "quality": 2, "value": 6},
+]
+fx["equipped"]["ring1"] = dict(mkitem("left_ring", "左佩戒", 0, 5), slot="ring", main="crit")
+fx["equipped"]["ring2"] = dict(mkitem("right_ring", "右佩戒", 0, 3), slot="ring", main="crit")
+fx["bag"].append(dict(mkitem("bag_ring", "背包戒", 0, 2), slot="ring", main="crit"))
+fx["bag"].extend(mkitem("extra%d" % i, "分页装备%02d" % i, 0, 1)
+                 for i in range(21))
+
+
+def layout_ok(screen, title, first, wide):
+    head = "╭─ " + title
+    frame = next((i for i, line in enumerate(screen) if head in line), -1)
+    entry = next((i for i, line in enumerate(screen) if first in line), -1)
+    if entry < 0 or frame < 0:
+        return False
+    if wide:
+        return frame == entry and screen[entry].index(first) < screen[frame].index(head)
+    return frame > entry
+
+
+def comparison_text(screen):
+    bodies = [r.split("│") for r in screen if r.count("│") == 4]
+    return tuple("\n".join(row[i] for row in bodies) for i in (1, 3))
+
+
+for width, height in ((100, 30), (60, 26)):
+    storage.save(fx)
+    size = "%d×%d " % (width, height)
+    wide = width == 100
+    common_fg, legendary_fg = ("brightblack", "ffd700") if wide else ("white", "brown")
+    color_term = "xterm-256color" if wide else "xterm-color"
+    t = VTerm(rows=height, cols=width, color_term=color_term)
+    t.send(b"1\r", 0.4)
+    raw = t.send(b"s\r", 0.35)
+    check(size + "状态面板完整标出吸血与装备减伤已满",
+          any("攻速 1.24 次/秒" in r and "全能吸血 8% [满]" in r and "装备减伤 10% [满]" in r
+              for r in t.rows()))
+
+    raw += t.send(b"g\r", 0.5)
+    screen = t.rows()
+    check(size + "装备列表下方只有一张穿戴详情，主属性和五条词条完整",
+          layout_ok(screen, "当前穿戴", "武器  已穿长兵", False)
+          and sum("╭─ 当前穿戴" in r for r in screen) == 1
+          and not any("╭─ 选中装备" in r for r in screen)
+          and any("│" in r and "攻击 +120" in r for r in screen)
+          and any("基础 100" in r and "强化 +5" in r for r in screen)
+          and all(any("│" in r and text in r for r in screen) for text in (
+              "[普通] 暴击率 +0.8%", "[传说] 攻速 +3.5%", "[史诗] 全能吸血 +2.7%",
+              "[稀有] 攻击 +6", "[普通] 攻击 +3")))
+    check(size + "装备和词条按品质着色，长名称折行不串色",
+          t.fg_at("已穿长兵", after="武器  ") == legendary_fg
+          and t.fg_at("已穿长兵", after="│ ") == legendary_fg
+          and t.fg_at("收尾铭文") == legendary_fg
+          and t.fg_at("传说", after="品质 ") == legendary_fg
+          and t.fg_at("攻击 +120") == "default"
+          and t.fg_at("全能吸血 +2.7%", after="[史诗] ") == "magenta")
+    raw += t.send(b"\x1b[B", 0.35)
+    txt = "\n".join(t.rows())
+    check(size + "切换部位刷新选中属性",
+          "防御 +28" in txt and "攻击 +120" not in txt and "全能吸血 +2.7%" not in txt
+          and txt.count("╭─ 当前穿戴") == 1 and t.fg_at("稀有", after="品质 ") == "blue")
+    raw += t.send(b"q", 0.3)
+
+    raw += t.send(b"b\r", 0.5)
+    screen = t.rows()
+    selected, worn = comparison_text(screen)
+    check(size + "背包列表下方左选中、右穿戴，两件装备数据分开显示",
+          layout_ok(screen, "选中装备", "[ 0] 测试好", False)
+          and any("╭─ 选中装备" in r and r.index("╭─ 选中装备") < r.find("╭─ 当前穿戴")
+                  for r in screen)
+          and all(text in selected for text in (
+              "测试好", "品质 传说", "ilvl 5", "攻击 +111", "[稀有] 攻击 +6",
+              "[普通] 攻速 +1.2%", "[传说] 全能吸血 +3.2%", "[精良] 暴击率 +1.2%"))
+          and all(text in worn for text in ("已穿长兵", "攻击 +120", "[史诗] 全能吸血 +2.7%")))
+    check(size + "背包装备与词条分别用自己的品质色",
+          t.fg_at("测试好", after="[ 0] ") == legendary_fg
+          and t.fg_at("传说", after="品质 ") == legendary_fg
+          and t.fg_at("攻击 +6", after="[稀有] ") == "blue"
+          and t.fg_at("攻速 +1.2%", after="[普通] ") == common_fg
+          and t.fg_at("暴击率 +1.2%", after="[精良] ") == "green"
+          and t.fg_at("全能吸血 +3.2%", after="[传说] ") == legendary_fg
+          and t.fg_at("攻击 +111") == "default")
+    check(size + "同品质同值的重复攻击词条保留两行",
+          selected.count("[稀有] 攻击 +6") == 2 and worn.count("[稀有] 攻击 +6") == 1)
+    check(size + "高评分物品仍是编号 0，详情显示负战力收益",
+          any("[ 0] 测试好" in r for r in screen)
+          and "换上武器：战力 -" in selected)
+    raw += t.send(b"j", 0.3)
+    scrolled, scrolled_worn = comparison_text(t.rows())
+    reached_tail = ("来源：2-3 瀑布台" in scrolled and "[普通] 攻击 +3" in scrolled_worn
+                    and any("▶ [ 0] 测试好" in r for r in t.rows()))
+    raw += t.send(b"k", 0.3)
+    check(size + "对照详情可滚动至末尾，选中编号不变且能回顶",
+          reached_tail and "测试好" in comparison_text(t.rows())[0])
+    raw += t.send(b"w", 0.35)
+    refused_in_bag = any("没有更好的装备" in r for r in t.rows())
+    raw += t.send(b"\x1b[B", 0.35)
+    selected, worn = comparison_text(t.rows())
+    check(size + "切换背包物品只刷新相应对照",
+          "攻击 +10" in selected and "来源：2-3 瀑布台" not in selected
+          and "[稀有] 攻击 +6" not in selected and "攻击 +120" in worn)
+    raw += t.send(b"\x1b[B", 0.35)
+    screen = t.rows()
+    selected, worn = comparison_text(screen)
+    check(size + "戒指对照使用回车将替换的戒指槽",
+          any("当前穿戴 · 戒指2" in r for r in screen)
+          and "背包戒" in selected and "右佩戒" in worn and "左佩戒" not in worn)
+    indexes = [int(n) for n in re.findall(r"\[\s*(\d+)\]", "\n".join(screen))]
+    raw += t.send(b"\x1b[C", 0.35)
+    page_two = "\n".join(t.rows())
+    check(size + "背包翻页保留全局编号",
+          bool(indexes) and "第 2/" in page_two and "[%2d]" % (max(indexes) + 1) in page_two)
+    raw += t.send(b"q", 0.3)
+    raw += t.send(b"wearbest\r", 0.35)
+    check(size + "背包 w 与 wearbest 都不换高评分的退步装备",
+          refused_in_bag and any("没有更好的装备了" in r for r in t.rows()))
+
+    raw += t.send(b"skills\r", 0.5)
+    first_skill = t.rows()
+    raw += t.send(b"\x1b[B", 0.35)
+    txt = "\n".join(t.rows())
+    check(size + "主动详情讲清战势消耗与洞明触发",
+          layout_ok(first_skill, "技能详情", "● 开锋式", wide)
+          and "消耗 30 点战势" in txt and "洞明时追加 50%" in txt)
+    raw += t.send(b"\x1b[A", 0.35)
+    raw += t.send(b"\x1b[A", 0.35)
+    txt = "\n".join(t.rows())
+    check(size + "未学被动展示触发效果及门槛",
+          "显妄额外降低 1 个百分点" in txt and "延长 0.5 秒" in txt
+          and "解锁：角色 Lv30" in txt and "消耗 30 点战势" not in txt)
+    raw += t.send(b"q", 0.3)
+    screen = t.rows()
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode("utf-8", "replace"))
+    overflow = [r for r in plain.splitlines() if vw(r) >= width]
+    check(size + "菜单不折行，退出无残字并回到提示符",
+          not overflow and any(r.rstrip().endswith(">") for r in screen)
+          and not any("╭─ 选中装备" in r or "╭─ 当前穿戴" in r or "技能详情" in r for r in screen),
+          overflow[:1])
+
+    check_help(t, size)
+    t.send(b"setting\r", 0.3)
+    t.send(b"1", 0.3)
+    plain_bag = t.send(b"b\r", 0.4)
+    default_text = (t.fg_at("测试好", after="│ ") == "default"
+                    and t.fg_at("攻速 +1.2%", after="[普通] ") == "default")
+    t.send(b"q", 0.25)
+    plain_log = t.send(b"farm 1-1\r", 1.5)
+    check(size + "选择朴素后装备、战斗日志与底栏不再发颜色码",
+          default_text and not re.search(rb"\x1b\[[0-9;]*m", plain_bag + plain_log)
+          and any("生命" in r for r in t.rows()[-2:]))
+    check(size + "实战日志显示吸血回复", bool(re.search(r"吸血 \+[1-9]\d*", "".join(t.rows()))))
+    t.send(b"\x03", 0.4)
+    t.close()
+
+    t = VTerm(rows=height, cols=width, color_term=color_term)
+    t.send(b"1\r", 0.35)
+    t.send(b"g\r", 0.35)
+    persisted = t.fg_at("已穿长兵", after="│ ") == "default"
+    t.send(b"q", 0.25)
+    t.send(b"setting\r", 0.3)
+    t.send(b"2", 0.3)
+    t.send(b"g\r", 0.35)
+    check(size + "重启保留朴素设置，切回色彩立即恢复品质色",
+          persisted and t.fg_at("已穿长兵", after="│ ") == legendary_fg)
+    t.send(b"q", 0.25)
+    t.close()
 
 print()
 print("=" * 60)

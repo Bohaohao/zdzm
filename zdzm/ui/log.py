@@ -58,6 +58,8 @@ def render(ev):
         return "%s %s %s 起手 %.2fs" % (
             head, c("…", "gray"), c(ev["name"], "cyan"), ev["cast"])
 
+    stolen = ev.get("lifesteal", 0)
+    drain = c(" 吸血 +%d" % stolen, "green") if stolen else ""
     if k == "skill":
         crit = c(" 暴击x%d" % ev["crits"], "yellow") if ev.get("crits") else ""
         add = c(" +%d" % ev["add"], "gray") if ev.get("add") else ""
@@ -69,7 +71,7 @@ def render(ev):
             head, c("»", "cyan"), c(ev.get("src_name", "你"), "cyan"),
             c(ev["name"], "bold"), c(named(ev.get("dst_name", "目标")), "gray"),
             c("-%d" % ev["value"], "white"), crit, add, cost + ov,
-            ev.get("dst_name", "目标"), ev["hp_after"], ev["max_hp"], realm)
+            ev.get("dst_name", "目标"), ev["hp_after"], ev["max_hp"], realm) + drain
 
     if k == "spend":
         return "%s %s 战势 -%d → %d" % (
@@ -92,7 +94,7 @@ def render(ev):
             head, c("»", "cyan"), c(ev.get("src_name", "你"), "cyan"), c(combo, "gray"),
             c(named(ev["name"]), "gray"), c("-%d" % ev["value"], "white"), crit,
             ev["name"], ev["hp_after"], ev["max_hp"],
-            ev.get("gain", 0), ev["resource"], ov)
+            ev.get("gain", 0), ev["resource"], ov) + drain
 
     if k == "hurt":
         crit = c(" 暴击", "yellow") if ev["crit"] else ""

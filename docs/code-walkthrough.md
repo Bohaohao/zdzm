@@ -100,14 +100,14 @@ while not self.tl.empty() and not self.over:
 | 4 | `combat.py:143` | `self.ai.choose(self, p)` 返回技能键或 None |
 | 5 | `combat.py:149` `_start_skill` | 有读条 → 排 `cast_done`；瞬发 → 直接结算 |
 | 6 | `combat.py:162` `_do_normal` | 没技能就普攻（含连段） |
-| 7 | `combat.py:399` `_deal_damage` | **伤害公式全在这里**（399–433） |
+| 7 | `combat._deal_damage` | 结算伤害；普攻或技能再按本次实际扣除的生命算吸血 |
 | 8 | `combat.py:435` `_kill` | `hp<=0` 后进来：`alive=False`、计数 +1、`_emit("kill")` |
 | 9 | `combat.py:440` | `self.on_kill(m)` → 回到 `Campaign` |
 | 10 | `campaign.py:199` `on_kill` | 记账：区域击杀数、BOSS 数、收集检查 |
 | 11 | `campaign.py:211` | 掷金币 → 加钱 |
 | 12 | `campaign.py:213` | `gain_xp()` → 可能升级 / 满级折金 |
-| 13 | `campaign.py:219` | `drop.roll(...)` → 返回 `(settlements, receipts)` |
-| 14 | `campaign.py:235` | `gear.try_equip()` 逐件比较战力：更好就换上，旧的进包 |
+| 13 | `campaign.on_kill` → `drop.roll` | 按实际击杀来源结算；词条平值用产出阶段均值，词条品质另掷 |
+| 14 | `gear.try_equip` | 只在对应槽空着时自动穿戴；不替换已穿装备 |
 | 15 | `campaign.py:241` | 没换上 → `put_bag()`（满 100 格自动卖） |
 | 16 | `campaign.py:243` | `self.log_kill(mon, gold, settlements)` → 就是第 9 步传进来的 `logger.kill` |
 | 17 | `cli.py:1024` `BattleLogger.kill` | 把这一堆数字渲染成屏幕上那一行 |
@@ -120,11 +120,11 @@ while not self.tl.empty() and not self.over:
 
 ```
 on_kill → drop.roll 产出 settlement（四字段：品质/稀有资格/保底/归属）
-        → try_equip 先比战力，能换就换
-        → 换不下来的才 put_bag
+        → try_equip 只填空槽，词条随穿戴生效
+        → 没穿上的才 put_bag（满 100 格按售价卖出）
 ```
 
-所以"打到了却没在包里"多半是**已经穿上了**（旧装备被换进包）。日志里 `[换上]` / `[入包]` 就是区分这个的。
+所以掉了却没进包，可能是自动填了空槽，也可能是包满卖出了。看 `[换上]` / `[入包]` 和满包提示。
 
 **② 副本里不掉落**
 

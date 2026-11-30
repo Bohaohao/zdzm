@@ -13,7 +13,7 @@ import sys
 import time
 
 from zdzm.core.rng import Rng
-from zdzm.core.state import make_player, recalc
+from zdzm.core.state import EQUIP_DR_CAP, LIFESTEAL_CAP, make_player, recalc
 from zdzm.core.campaign import Campaign, LEVEL_CAP
 from zdzm.core.progress import (
     auto_learn, upgrade_skill, set_loadout, can_learn_active, can_learn_passive,
@@ -24,6 +24,7 @@ from zdzm.data import classes as C
 from zdzm.data import zones as Z
 from zdzm.data import instances as I
 from zdzm.core import collect as COL
+from zdzm.data import monsters as MS
 import zdzm.ui.menu as MENU
 from zdzm.ui.menu import menu, confirm
 import zdzm.ui.log as L
@@ -33,11 +34,10 @@ from zdzm.data import artifacts as A
 
 from zdzm.ui import term as _t
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SAVE_HINT = os.path.join("~", ".zdzm")
 
 CL = _t._CMAP
-COLOR = _t.COLOR
 
 
 def c(t, k=None):
@@ -112,6 +112,103 @@ def panel(title, lines, width=None):
     return "\n".join(out)
 
 
+DETAIL_WIDE = 88
+
+
+def _wrap_detail(lines, width):
+    reset = CL["reset"][0]
+    for text in lines:
+        text = _t.line(text)
+        if vw(text) <= width:
+            yield text.rstrip()
+            continue
+        start = used = i = 0
+        active = prefix = ""
+        while i < len(text):
+            match = _t.ANSI_RE.match(text, i)
+            if match:
+                code = match[0]
+                active = "" if code == reset else active + code
+                i = match.end()
+                continue
+            size = vw(text[i])
+            if used + size > width:
+                yield prefix + text[start:i].rstrip() + (reset if active else "")
+                start, used, prefix = i, 0, active
+            used += size
+            i += 1
+        yield prefix + text[start:].rstrip()
+
+
+def _list_rows(labels, selected, limit, width):
+    start = max(0, min(selected - limit // 2, len(labels) - limit))
+    lines = []
+    for i, label in enumerate(labels[start:start + limit], start):
+        mark = _t.sym("▶") if i == selected else " "
+        line = clip("  %s %s" % (mark, label), width)
+        lines.append(c(line, "bold") if i == selected else line)
+    return lines
+
+
+def _print_detail_list(labels, selected, title, detail, height):
+    """详情优先保留完整，空间不够时滚动左侧列表。"""
+    width = cols() - 2
+    wide = width + 2 >= DETAIL_WIDE
+    list_width = width * 2 // 5 if wide else width
+    box_width = width - list_width if wide else width
+    room = height - 2 - (not wide)
+    if box_width >= 28 and room > 0:
+        body = list(_wrap_detail(detail, box_width - 4))
+        if len(body) > room:
+            body = body[:room - 1] + ["…"]
+        box = panel(title, body, box_width).splitlines()
+    else:
+        box = [clip(detail[0], box_width)] if height > 1 else []
+    limit = height if wide else height - len(box)
+    left = _list_rows(labels, selected, limit, list_width - wide)
+    if wide:
+        for i in range(max(len(left), len(box))):
+            print(pad(left[i] if i < len(left) else "", list_width)
+                  + (box[i] if i < len(box) else ""))
+    else:
+        print("\n".join(left + box))
+
+
+def _gear_list_limit(height):
+    return max(1, height // (3 if cols() >= DETAIL_WIDE else 4))
+
+
+def _print_gear_view(labels, selected, sections, height, offset):
+    width = cols() - 2
+    if width < 28 or height < 4:
+        print("\n".join(_list_rows(labels, selected, height, width)))
+        return 0
+    split = (width - 2) // 2
+    if len(sections) == 2 and split < 28:
+        combined = []
+        for title, lines in sections:
+            combined.extend(["## " + title, *lines])
+        sections = [("装备对照", combined)]
+    widths = (split, width - split - 2) if len(sections) == 2 else (width,)
+    bodies = [list(_wrap_detail(lines, w - 4)) for (_, lines), w in zip(sections, widths)]
+    longest = max(map(len, bodies))
+    limit = max(_gear_list_limit(height), height - longest - 2)
+    listing = _list_rows(labels, selected, limit, width)
+    room = height - len(listing) - 2
+    offset = max(0, min(offset, longest - room))
+    shown = min(longest, room)
+    boxes = []
+    for (title, _), body, w in zip(sections, bodies, widths):
+        start = max(0, min(offset, len(body) - room))
+        if len(body) > room:
+            progress = f" {start + 1}/{len(body)}"
+            title = clip(title, w - 5 - vw(progress)) + progress
+        visible = body[start:start + room]
+        boxes.append(panel(title, visible + [""] * (shown - len(visible)), w).splitlines())
+    print("\n".join(listing + ["  ".join(row) for row in zip(*boxes)]))
+    return offset
+
+
 MODE_CN = {
     "push": "推图", "farm": "循环刷", "stage_loop": "单关循环",
     "region": "副本中", "region_loop": "副本循环",
@@ -161,6 +258,10 @@ def show_status(p, camp, speed=1.0):
         int(round(100.0 * p.get("xp", 0) / max(1, need)))))
     lines.append("-")
     lines.append("攻击 %-5d 防御 %-5d 暴击 %.1f%%" % (p["atk"], p["def"], p["crit"]))
+    leech, dr = p["lifesteal_pct"], p["dr_pct"]
+    lines.append("攻速 %.2f 次/秒  全能吸血 %g%%%s  装备减伤 %g%%%s" % (
+        p["aps"], leech, " [满]" if leech >= LIFESTEAL_CAP else "",
+        dr, " [满]" if dr >= EQUIP_DR_CAP else ""))
     lines.append("战力 %-5d 金币 %-7d 技能点 %d" % (pw(p), p.get("gold", 0), p["skill_points"]))
     lines.append("-")
     art = A.artifact(p.get("artifact"))
@@ -199,21 +300,76 @@ def item_line(it):
         unit, round(it["value"] * (1 + it.get("plus", 0) * 0.04)), it.get("ilvl", 0))
 
 
-def show_gear(p):
-    lines = []
-    for s in gear.SLOT_ORDER:
-        it = p["equipped"].get(s)
-        lines.append("%s %s" % (pad(gear.SLOT_NAMES[s], 6),
-                                item_line(it) if it else c("（空）", "gray")))
-    lines.append("-")
-    lines.append("战力 %d" % pw(p))
+_ITEM_QUALITY_COLORS = ("gray", "green", "blue", "magenta", "gold")
+
+
+def _item_name(it):
+    return c(it["name"], _ITEM_QUALITY_COLORS[it["quality"]])
+
+
+_ITEM_STATS = {
+    "atk": ("攻击", ""), "def": ("防御", ""), "hp": ("生命", ""), "crit": ("暴击率", "%"),
+    "aps_pct": ("攻速", "%"), "lifesteal_pct": ("全能吸血", "%"), "dr_pct": ("减伤", "%"),
+}
+
+
+def _item_affix_lines(it):
+    affixes = it.get("affixes")
+    if affixes:
+        yield "词条"
+        for roll in affixes:
+            label, unit = _ITEM_STATS[roll["stat"]]
+            quality = roll["quality"]
+            yield c("[%s] %s +%g%s" % (
+                gear.QUALITY_NAMES[quality], label, roll["value"], unit),
+                _ITEM_QUALITY_COLORS[quality])
+
+
+def _swap_text(slot, gain):
+    change = f" {gain:+.2f}" if abs(gain) > gear.POWER_EPSILON else "持平"
+    return f"换上{gear.SLOT_NAMES[slot]}：战力{change}"
+
+
+def _item_details(it, slot, fresh=False, swap=None):
+    if it is None:
+        return ["%s没有装备。" % slot, "击败敌人获取装备，或从背包穿戴。"]
+    plus = it.get("plus", 0)
+    base = it["value"]
+    bonus = base * plus * gear.STRENGTHEN_STEP
+    attr, unit = _ITEM_STATS[it["main"]]
+    quality = it["quality"]
+    lines = [
+        _item_name(it),
+        "品质 %s  ·  ilvl %d" % (
+            c(gear.QUALITY_NAMES[quality], _ITEM_QUALITY_COLORS[quality]), it.get("ilvl", 0)),
+        f"{attr} +{base + bonus:g}{unit}",
+        f"基础 {base:g}{unit}  ·  强化 +{plus}（属性 +{bonus:g}{unit}）",
+        "排序评分 %g" % gear.score(it),
+    ]
+    if swap is not None and swap[0] is not None:
+        lines.append(_swap_text(*swap))
+    lines.extend(_item_affix_lines(it))
+    sd = A.set_def(it.get("set_key"))
+    if sd:
+        lines.append("所属套装：" + sd["name"])
+    if it.get("src"):
+        lines.append("来源：" + it["src"])
+    if it.get("locked") or fresh:
+        lines.append("  ·  ".join(s for s, on in (
+            ("已锁定", it.get("locked")), ("刚获得", fresh)) if on))
+    return lines
+
+
+def _gear_summary(p):
+    mat = p.get("materials", {}).get(gear.MAT_ADVANCE, 0)
+    lines = ["战力 %d   进阶材料 %d（每次进阶 %d 个）" % (
+        pw(p), mat, gear.ADVANCE_MATERIALS)]
     counts = {}
     for it in p["equipped"].values():
         if it and it.get("set_key"):
             counts[it["set_key"]] = counts.get(it["set_key"], 0) + 1
-    lines.append("## 套装")
     if not counts:
-        lines.append(c("（未激活）", "gray"))
+        lines.append("套装：未激活")
     else:
         for sk, n in counts.items():
             sd = A.set_def(sk) or {"name": sk, "pieces": [], "bonus2": {}, "bonus4": {}}
@@ -224,14 +380,58 @@ def show_gear(p):
                 parts.append("4件 " + _bonus_text(sd["bonus4"]))
             if n < 2:
                 parts.append(c("还差 %d 件生效" % (2 - n), "gray"))
-            lines.append("%s %d/%d   %s" % (sd["name"], n, len(sd["pieces"]),
-                                            "  ".join(parts)))
-    lines.append("## 材料 / 强化")
-    mat = p.get("materials", {}).get(gear.MAT_ADVANCE, 0)
-    lines.append("进阶材料 %d 个（每次进阶 %d 个）" % (mat, gear.ADVANCE_MATERIALS))
-    lines.append(c("strengthen <部位>  强化 +1（不碎不降）", "gray"))
-    lines.append(c("advance <部位>     进阶：品质+1 / ilvl+4", "gray"))
-    return panel("装备", lines, 58)
+            lines.append("套装：%s %d/%d   %s" % (sd["name"], n, len(sd["pieces"]),
+                                                "  ".join(parts)))
+    return lines
+
+
+def show_gear(p):
+    lines = []
+    for slot in gear.SLOT_ORDER:
+        it = p["equipped"].get(slot)
+        lines.append("%s %s" % (gear.SLOT_NAMES[slot], item_line(it) if it else "（空）"))
+        if it:
+            lines.extend("  " + row for row in _item_affix_lines(it))
+    return panel("装备", lines + ["-"] + _gear_summary(p) + [
+        "strengthen <部位>  强化 +1（不碎不降）",
+        "advance <部位>     进阶：品质+1 / ilvl+4",
+    ], 58)
+
+
+def gear_menu(p):
+    if not sys.stdin.isatty():
+        print(show_gear(p))
+        return
+    idx = 0
+    offset = 0
+    while True:
+        labels = []
+        for slot in gear.SLOT_ORDER:
+            it = p["equipped"].get(slot)
+            labels.append("%s  %s" % (gear.SLOT_NAMES[slot], _item_name(it) if it else "（空）"))
+        slot = gear.SLOT_ORDER[idx]
+        slot_name = gear.SLOT_NAMES[slot]
+        detail = _item_details(p["equipped"].get(slot), slot_name)
+        summary = _gear_summary(p)
+        MENU.begin()
+        print("  " + c(_t.sym("◆") + " 装备", "cyan"))
+        offset = _print_gear_view(labels, idx, [("当前穿戴 · " + slot_name, detail)],
+                                  MENU.capacity(3 + len(summary)), offset)
+        for text in summary + [
+            "strengthen/advance <部位>  强化/进阶",
+            "↑↓ 选部位   [j/k] 滚动详情   Esc/q 返回",
+        ]:
+            print("  " + clip(text, cols() - 4))
+        MENU.settle()
+        key = MENU._read_key()
+        if key in ("back", "quit"):
+            MENU.clear_menu()
+            return
+        if key in ("up", "down"):
+            idx = (idx + (1 if key == "down" else -1)) % len(labels)
+            offset = 0
+        elif key in ("j", "k"):
+            offset += 1 if key == "j" else -1
 
 
 def _bonus_text(b):
@@ -266,14 +466,16 @@ def show_bag(p, limit=None):
         slot, g = gear.best_slot(p, it)
         if it.get("locked"):
             mark = c("锁", "gold")
-        elif g > 0.01:
+        elif g > gear.POWER_EPSILON:
             mark = c(_t.sym("↑"), "green")
-        else:
+        elif g < -gear.POWER_EPSILON:
             mark = c(_t.sym("↓"), "gray")
-        lines.append("[%2d] %s %s %s" % (
-            i, mark, pad(clip(item_line(it), 30), 30),
-            c("评分%3d %s" % (int(gear.score(it)), "+%d" % int(g) if g > 0.01 else ""),
-              "green" if g > 0.01 else "gray")))
+        else:
+            mark = "="
+        lines.append("[%2d] %s %s" % (i, mark, item_line(it)))
+        lines.append("  排序评分 %g%s" % (
+            gear.score(it), "  " + _swap_text(slot, g) if slot else ""))
+        lines.extend("  " + row for row in _item_affix_lines(it))
     if len(bag) > limit:
         lines.append(c("…… 还有 %d 件（进背包分页查看）" % (len(bag) - limit), "gray"))
     lines.append("-")
@@ -347,9 +549,9 @@ def show_titles(p):
 HELP_GROUPS = [
     ("查看", [
         ("status / s", "角色面板、战力、进度"),
-        ("gear / g", "装备、套装、材料与强化入口"),
-        ("bag / b", "背包（编号 0 起，与 equip 一致）"),
-        ("skills / sk", "技能加点（回车 +1 级，d 降级）"),
+        ("gear / g", "↑↓ 看属性、词条、套装和材料"),
+        ("bag / b", "↑↓ 看词条；编号 0 起同 equip"),
+        ("skills / sk", "↑↓ 看技能效果，回车 +1，d 降级"),
         ("loadout", "技能装配（5 个主动槽）"),
         ("collect / c", "9 项收集进度"),
         ("artifact / art", "法宝列表、效果与切换"),
@@ -370,11 +572,12 @@ HELP_GROUPS = [
         ("equip N", "穿上第 N 件（与背包编号一致）"),
         ("sell N|q0-q4|all", "卖单件 / 按品质 / 全卖（会确认）"),
         ("lock N | unlock N", "锁定 / 解锁"),
-        ("wearbest", "一键换上更好的"),
-        ("strengthen 武器", "强化 +1（不碎不降，有预览）"),
-        ("advance 武器", "进阶：品质 +1、ilvl +4"),
+        ("wearbest", "只换能提升战力的装备"),
+        ("strengthen 武器", "强化 +1，不碎不降；只花金币"),
+        ("advance 武器", f"品质 +1 / ilvl +4；金币和 {gear.ADVANCE_MATERIALS} 材料"),
     ]),
     ("系统", [
+        ("setting", "切换朴素／色彩模式"),
         ("clear / cls", "清屏"),
         ("save", "立即存档（升级/通关也会自动存）"),
         ("quit / q", "存档并退出（Ctrl+C 不会退出）"),
@@ -390,6 +593,7 @@ def help_lines():
         out.append("## " + title)
         for cmd, desc in items:
             out.append(cmd + " " * max(1, col - vw(cmd)) + desc)
+    out.extend(["-", "强化、进阶确认后才扣费；升级不会自动强化或进阶。"])
     out.append("## 启动参数")
     out.append("--new  强制新建   --no-color  关闭颜色")
     out.append("--speed 4  战斗倍速（默认 1）")
@@ -430,103 +634,93 @@ def _short_req(p, key):
     return "可学习"
 
 
-GLOSSARY = {
-    "倍率": "伤害 = 攻击力 × 倍率",
-    "生势": "命中攒战势，满 80 进洞明",
-    "耗势": "释放时消耗的战势",
-    "破韧": "清空敌人韧性，4 秒内受伤 +25%",
-    "显妄": "目标防御降低，持续数秒",
-    "洞明": "战势满后的强化状态",
-    "冷却": "两次释放的最小间隔",
-}
+def _skill_details(p, key, lv):
+    active = key in SKILLS
+    d = SKILLS[key] if active else PASSIVES[key]
+    i = max(0, min(lv - 1, 4))
 
+    def value(field, unit="", scale=1):
+        values = d[field]
+        current = f"{values[i] * scale:g}{unit}"
+        if 0 < lv < 5 and values[i + 1] != values[i]:
+            return f"{current}→{values[i + 1] * scale:g}{unit}"
+        return current
 
-def _next(cur, arr, unit=""):
-    if not isinstance(arr, list) or not arr or cur >= len(arr):
-        return ""
-    return "  " + c("→ +%s%s" % (arr[cur], unit), "green")
+    rank = f"{lv}/5 级" if lv else "未学，1 级预览"
+    lines = [f"{d['name']}  ·  {'主动' if active else '被动'}  ·  {rank}"]
+    if active:
+        hits, cost = d["hits"], d["cost"]
+        damage = value("mult", "%", 100)
+        if hits > 1:
+            lines.append(f"连击 {hits} 段，每段造成 {damage} 攻击力的伤害。")
+        else:
+            lines.append(f"对当前目标造成 {damage} 攻击力的伤害。")
+        if cost:
+            lines.append(f"消耗 {cost} 点战势。")
+        else:
+            lines.append(f"获得 {value('gain', scale=hits)} 点战势。")
+            if d.get("gain_bonus"):
+                lines.append(f"多段额外生势：{value('gain_bonus')} 点。")
+        if d.get("realm_add"):
+            threshold = p["realm_threshold"] + A.realm_threshold_delta(p)
+            lines.append(f"战势达到 {threshold} 点进入洞明。")
+            lines.append(f"洞明时追加 {value('realm_add', '%', 100)} 攻击力伤害，不暴击。")
+        if d.get("self_dr"):
+            lines.append(f"施放后 {d['dr_dur']:g} 秒内，自身减伤 {d['self_dr']:.0%}。")
+        if d.get("debuff_def"):
+            lines.append(f"使目标显妄：物防降低 {value('debuff_def', '%')}，持续 {value('debuff_dur', ' 秒')}。")
+        cast = f"读条 {d['cast']:g} 秒" if d["cast"] else "瞬发"
+        lines.append(f"{cast}  ·  冷却 {value('cd', ' 秒')}")
+        vuln = MS.BROKEN_TAKEN_MULT - 1
+        lines.append(f"削减 {d['poise'] * hits:g} 点韧性。")
+        lines.append(f"韧性归零时破韧：{MS.BROKEN_DURATION:g} 秒内目标受伤 +{vuln:.0%}。")
+    elif key == "C01_P01":
+        lines.extend([
+            f"耗势技能施放后 {d['window']:g} 秒内，",
+            f"下次施放技能额外获得 {value('extra_gain')} 点战势，普攻不消耗加成。",
+            "5 级：停止攻击 6 秒才开始衰减，而非 4 秒。",
+        ])
+    elif key == "C01_P02":
+        lines.append(f"未进入洞明且战势在 40–79 时，伤害 +{value('dmg_mid', '%')}。")
+        lines.append(f"进入洞明时，改为伤害 +{value('dmg_realm', '%')}。")
+    elif key == "C01_P03":
+        lines.append(f"施放踏虚行或回锋照影后，{d['window']:g} 秒内攻速 +{value('haste', '%')}。")
+    elif key == "C01_P04":
+        lines.append(f"攻击显妄目标时，削减的韧性提高 {value('break_bonus', '%')}。")
+        lines.append("显妄由照妄横扫施加；破韧量不是额外伤害。")
+    elif key == "C01_P05":
+        lines.extend([
+            f"累计扣除 {d['cost_threshold']} 点战势后，回复 {value('heal_pct', '%', 100)} 最大生命。",
+            f"触发后 {d['dr_dur']:g} 秒内减伤 {value('dr', '%')}，间隔至少 {d['icd']:g} 秒。",
+        ])
+    elif key == "C01_P06":
+        lines.extend([
+            f"洞明中施放耗势技能，留下 {d['window']:g} 秒破隙。",
+            f"期间在洞明中施放另一种耗势技能，返还 {value('refund')} 点战势。",
+            f"额外伤害 +{value('dmg', '%')} 目前只显示在日志中，不扣目标生命。",
+            f"5 级：消耗破隙时，缩短断岳裁剩余冷却 {d['mastery_cd']:g} 秒。",
+        ])
+    elif key == "C01_P07":
+        lines.extend([
+            f"设计：踏虚行或回锋照影后，{d['window']:g} 秒内额外减伤 {value('dr', '%')}。",
+            "当前版本：额外减伤会被主动技能覆盖，尚不生效。",
+        ])
+    elif key == "C01_P08":
+        lines.extend([
+            f"显妄额外降低 {value('def_extra')} 个百分点物防，",
+            f"并延长 {value('dur_extra', ' 秒')}。显妄由照妄横扫施加。",
+            f"5 级：对显妄目标的伤害再提高 {d['mastery_dmg']}%。",
+        ])
 
-
-def skill_detail(key, lv, points=0):
-    """生成技能说明的若干行，供菜单展示。"""
-    out = []
-    if key in SKILLS:
-        sk = SKILLS[key]
-        i = max(0, min((lv or 1) - 1, 4))
-        out.append("%s · 主动" % sk["name"])
-        out.append(c(sk.get("role", ""), "gray"))
-        out.append("")
-        nxt = ("  → %d%%" % round(sk["mult"][i + 1] * 100)) if lv and lv < 5 else ""
-        out.append("倍率  %d%%%s" % (round(sk["mult"][i] * 100), c(nxt, "green")))
-        out.append("耗势  %d    冷却  %.1fs" % (sk["cost"], sk["cd"][i]))
-        out.append("生势  +%d   破韧  %.1f" % (sk["gain"][i], sk.get("poise", 0)))
-        if sk.get("hits", 1) > 1:
-            out.append("段数  %d × %d%%" % (sk["hits"], round(sk["mult"][i] * 100)))
-        if sk.get("cast", 0) > 0:
-            out.append("前摇  %.2fs" % sk["cast"])
-        if lv and lv < 5:
-            out.append(c("升级 -1 点（当前 %d 点）" % points,
-                         "gray" if points else "red"))
-        elif lv >= 5:
-            out.append(c("已满级", "gold"))
-        if sk.get("note"):
-            out.append(c(sk["note"], "gold"))
-
-        terms = ["倍率"]
-        if sk.get("gain"):
-            terms.append("生势")
-        if sk.get("cost"):
-            terms.append("耗势")
-        if sk.get("poise"):
-            terms.append("破韧")
-        if sk.get("debuff_def"):
-            terms.append("显妄")
-        if sk.get("realm_add"):
-            terms.append("洞明")
-        out.append(c("── 名词 ──", "gray"))
-        for t in terms:
-            out.append(c("%s：%s" % (t, GLOSSARY[t]), "gray"))
-    else:
-        ps = PASSIVES[key]
-        out.append("%s · 被动" % ps["name"])
-        out.append(c("%s分支 · Lv%d 解锁" % (ps.get("type", ""), ps["unlock"]), "gray"))
-        out.append("")
-        for fld, label, unit in (("extra_gain", "额外生势", ""),
-                                 ("dmg_mid", "中段伤害", "%"),
-                                 ("dmg_realm", "洞明伤害", "%"),
-                                 ("haste", "攻速", "%"),
-                                 ("dr", "减伤", "%"),
-                                 ("break_bonus", "破韧", "%"),
-                                 ("refund", "返还战势", ""),
-                                 ("dmg", "破隙伤害", "%"),
-                                 ("def_extra", "显妄降防", "点")):
-            arr = ps.get(fld)
-            if isinstance(arr, list) and arr:
-                idx = max(0, min((lv or 1) - 1, len(arr) - 1))
-                out.append("%s  +%s%s%s" % (label, arr[idx], unit, _next(lv, arr, unit)))
-        if ps.get("window"):
-            out.append("窗口  %.1fs" % ps["window"])
-        if ps.get("mastery"):
-            out.append(c("5级：" + ps["mastery"], "gold"))
-
-        terms = []
-        if ps.get("extra_gain"):
-            terms.append("生势")
-        if ps.get("break_bonus") or ps.get("dmg") or ps.get("refund"):
-            terms.append("破韧" if ps.get("break_bonus") else "战势")
-        if ps.get("def_extra"):
-            terms.append("显妄")
-        if ps.get("dmg_realm") or ps.get("dmg_mid"):
-            terms.append("洞明" if ps.get("dmg_realm") else "战势")
-        if terms:
-            out.append(c("── 名词 ──", "gray"))
-            seen = set()
-            for t in terms:
-                if t in seen or t not in GLOSSARY:
-                    continue
-                seen.add(t)
-                out.append(c("%s：%s" % (t, GLOSSARY[t]), "gray"))
-    return out
+    if lv == 0:
+        lines.append(f"解锁：角色 Lv{d['unlock']}。")
+        if d["prereq"]:
+            pre, need = d["prereq"]
+            lines.append(f"前置：{SKILLS[pre]['name']} {need} 级。")
+        lines.append(_req_text(p, key))
+    elif lv < 5:
+        lines.append("升级耗 1 点；箭头后为下一级数值。")
+    return lines
 
 
 def _learn(p, key, active):
@@ -535,19 +729,12 @@ def _learn(p, key, active):
 
 
 def _skill_left(p, k, name, lv, is_active, st):
-    mark = _t.sym("▶")
     tag = "" if is_active else " 被动"
     if st == "learned":
         slot = _t.sym("●") if (is_active and k in p["loadout"]) else " "
-        left = "  %s%s %s %d/5%s" % (mark, slot, pad(name, 9), lv, tag)
-        if lv >= 5:
-            left += c(" MAX", "gold")
-    elif st == "available":
-        left = "  %s  %s %s%s" % (mark, pad(name, 9), c("可学习", "green"), tag)
-    else:
-        left = "  %s  %s %s%s" % (mark, c(pad(name, 9), "gray"),
-                                  c(_short_req(p, k), "gray"), tag)
-    return left
+        return "%s %s %d/5%s" % (slot, name, lv, tag)
+    req = c("可学习", "green") if st == "available" else c(_short_req(p, k), "gray")
+    return "  %s %s%s" % (name, req, tag)
 
 
 def skill_menu(p):
@@ -568,7 +755,6 @@ def skill_menu(p):
             res.append([k, PASSIVES[k]["name"], lv, False, st])
         return res
 
-    wide = cols() >= 88
     idx = 0
     toast = ""
     while True:
@@ -580,35 +766,13 @@ def skill_menu(p):
               c("技能点 %d" % p["skill_points"], "gold") + "   " +
               c("Lv%d / 上限 %d" % (p["level"], LEVEL_CAP), "gray"))
 
-        detail = skill_detail(all_rows[idx][0], all_rows[idx][2] or 1, p["skill_points"])
-        if wide:
-            LW = 30
-            BW = min(44, cols() - LW - 4)
-            inner = BW - 2
-            body = detail[:max(3, n - 2)]
-            while len(body) < max(3, n - 2):
-                body.append("")
-            box = [c(_t.sym("╭") + "─" * inner + _t.sym("╮"), "cyan")]
-            for ln in body:
-                box.append(c(_t.sym("│"), "cyan") + " " +
-                           pad(clip(ln, inner - 1), inner - 1) + c(_t.sym("│"), "cyan"))
-            box.append(c(_t.sym("╰") + "─" * inner + _t.sym("╯"), "cyan"))
-            for i, (k, name, lv, is_active, st) in enumerate(all_rows):
-                left = _skill_left(p, k, name, lv, is_active, st)
-                line = pad(left, LW) + (box[i] if i < len(box) else "")
-                print(c(line, "bold") if i == idx else line)
-        else:
-            avail = rows() - (n + 4)
-            for i, (k, name, lv, is_active, st) in enumerate(all_rows):
-                line = _skill_left(p, k, name, lv, is_active, st)
-                print(c(line, "bold") if i == idx else line)
-            if avail > 0:
-                print(c("  " + "─" * max(10, cols() - 6), "gray"))
-                for ln in detail[:avail]:
-                    print("  " + clip(ln, cols() - 4))
+        key, _, lv, _, _ = all_rows[idx]
+        labels = [_skill_left(p, *entry) for entry in all_rows]
+        _print_detail_list(labels, idx, "技能详情", _skill_details(p, key, lv),
+                           MENU.capacity(2))
 
         tip = toast or "↑↓ 选择   回车 学习/升级   d 降级   Esc/q 返回"
-        print(c("  " + tip, "red" if toast else "gray"))
+        print("  " + c(clip(tip, cols() - 4), "red" if toast else "gray"))
         MENU.settle()
         toast = ""
 
@@ -785,11 +949,12 @@ def bag_menu(p):
 def _bag_loop(p):
     idx = 0
     page = 0
+    offset = 0
     toast = ""
     seen = p.get("bag_seen") or 0        # 上次看背包的时刻，"新"= 之后捡的
     while True:
-        rows_avail = MENU.capacity(7)
-        page_size = max(4, min(gear.BAG_PAGE, rows_avail))
+        height = MENU.capacity(6)   # 标题、操作提示与确认行不占列表空间
+        page_size = min(gear.BAG_PAGE, _gear_list_limit(height))
         MENU.begin()
         bag = gear.sorted_bag(p)
         n = len(bag)
@@ -802,61 +967,58 @@ def _bag_loop(p):
         if idx >= start + len(page_rows):
             idx = start + max(0, len(page_rows) - 1)
 
-        print("  " + c(_t.sym("◆") + " 背包", "cyan") + "   " +
-              c("%d/%d 格  第 %d/%d 页  金币 %d" % (
-                  n, gear.BAG_MAX, page + 1, pages, p.get("gold", 0)), "gray") +
-              (c("   新 %d 件" % sum(1 for x in p["bag"] if x.get("got", 0) > seen),
-                 "yellow") if any(x.get("got", 0) > seen for x in p["bag"]) else ""))
-        if not page_rows:
-            print(c("  （空）", "gray"))
-        for i, it in enumerate(page_rows):
-            gidx = start + i
-            mark = _t.sym("▶") if gidx == idx else " "
-            lock = c("锁", "gold") if it.get("locked") else " "
-            _, g = gear.best_slot(p, it)
-            arrow = c(_t.sym("↑"), "green") if g > 0.01 else c(_t.sym("↓"), "gray")
-            fresh = c(" 新", "yellow") if it.get("got", 0) > seen else "   "
-            line = " %s[%2d]%s %s %s %s%s" % (
-                mark, gidx, lock, arrow, pad(clip(item_line(it), 30), 30),
-                c("评分%3d" % int(gear.score(it)), "gray"), fresh)
-            print(c(line, "bold") if gidx == idx else line)
-
+        new_count = sum(it.get("got", 0) > seen for it in bag)
+        head = "  %s 背包   %d/%d 格  第 %d/%d 页  金币 %d" % (
+            _t.sym("◆"), n, gear.BAG_MAX, page + 1, pages, p.get("gold", 0))
+        if new_count:
+            head += "   新 %d 件" % new_count
+        print(c(clip(head, cols() - 2), "cyan"))
+        labels = []
+        for i, it in enumerate(page_rows, start):
+            tags = (" 锁" if it.get("locked") else "") + (" 新" if it.get("got", 0) > seen else "")
+            labels.append("[%2d] %s%s" % (i, _item_name(it), tags))
         if page_rows:
-            it = bag[min(idx, len(bag) - 1)]
-            extra = "ilvl %d" % it.get("ilvl", 0)
-            if it.get("got", 0) > seen:
-                extra += "  ·  刚获得"
-            if it.get("src"):
-                extra += "  ·  来源 %s" % it["src"]
-            if it.get("locked"):
-                extra += "  ·  已锁定"
-            print(c("  " + clip("%s  %s" % (it["name"], extra),
-                                max(10, cols() - 6)), "gray"))
+            it = bag[idx]
+            swap = gear.best_slot(p, it)
+            target = swap[0]
+            slot_name = gear.SLOT_NAMES.get(target, "对应部位")
+            worn = p["equipped"].get(target)
+            sections = [
+                ("选中装备", _item_details(it, slot_name, fresh=it.get("got", 0) > seen, swap=swap)),
+                ("当前穿戴 · " + slot_name, _item_details(worn, slot_name) if worn else ["未装备"]),
+            ]
+        else:
+            sections = [("装备详情", ["击败敌人获取装备。能填空槽的装备会直接穿上。"])]
+        offset = _print_gear_view(labels or ["（空）"], idx - start if page_rows else -1,
+                                  sections, height, offset)
 
         if cols() >= 76:
-            print(c("  " + "─" * min(70, cols() - 6), "gray"))
+            print(c("  " + "─" * max(0, cols() - 6), "gray"))
             print(c("  [↑↓]选择  [⏎]穿上  [l]锁定  [x]卖出  [←→]翻页  [q]返回", "gray"))
-            print(c("  [1]普通 [2]精良 [3]稀有 [4]史诗 [5]传说 [a]全卖 [w]换装", "gray"))
+            print(c("  [1]普通 [2]精良 [3]稀有 [4]史诗 [5]传说 [a]全卖 [w]换装 [j/k]详情", "gray"))
         else:
             print(c("  [↑↓]选 [⏎]穿 [l]锁 [x]卖 [←→]页 [q]退", "gray"))
-            print(c("  [1-5]按品质卖 [a]全卖 [w]换装", "gray"))
+            print(c("  [1-5]按品质卖 [a]全卖 [w]换装 [j/k]详情", "gray"))
         print(c("  " + clip(toast, max(10, cols() - 6)), "green") if toast else "")
         MENU.settle()
         toast = ""
 
         key = MENU._read_key()
+        if key in ("j", "k"):
+            offset += 1 if key == "j" else -1
+            continue
+        offset = 0
         if key == "up":
             idx = max(0, idx - 1)
         elif key == "down":
             idx = min(max(0, n - 1), idx + 1)
         elif key in ("enter", "e") and page_rows:
-            it = bag[idx]
-            slot, g = gear.best_slot(p, it)
+            slot, g = swap
             if slot is None:
                 toast = "这个部位没有对应槽位"
                 continue
-            if g < -0.01 and not confirm("%s 会让战力 -%d，仍要换？" % (
-                    it["name"], int(-g))):
+            if g < -gear.POWER_EPSILON and not confirm("%s 会让战力 %+.2f，仍要换？" % (
+                    it["name"], g)):
                 toast = "已取消"
                 continue
             old = gear.equip(p, it, slot)
@@ -1091,14 +1253,6 @@ class BattleLogger:
         elif kind == "level_cap":
             print("%s %s 满级 Lv.%d，%d 经验折算 +%d 金" % (
                 t, c("★", "gold"), kw["level"], kw["xp"], kw["gold"]))
-        elif kind == "auto_growth":
-            bits = []
-            if kw.get("strengthen"):
-                bits.append("强化 %d 次" % kw["strengthen"])
-            if kw.get("advance"):
-                bits.append("进阶 %d 次" % kw["advance"])
-            print("%s %s 自动成长：%s，花费 %d 金" % (
-                t, c("·", "gray"), "，".join(bits), kw.get("cost", 0)))
         elif kind == "region_stage":
             print("%s %s 下一阶段 %s %s" % (
                 t, c("→", "gray"), kw["cur"], kw["name"]))
@@ -1619,7 +1773,6 @@ def run_realtime(camp, speed=1.0, stop=None, tick=0.02, title=""):
 
 
 def main():
-    global COLOR
     ap = argparse.ArgumentParser()
     ap.add_argument("--new", action="store_true")
     ap.add_argument("--no-color", action="store_true")
@@ -1628,9 +1781,7 @@ def main():
     if args.speed <= 0:
         args.speed = 1.0
 
-    if args.no_color or not sys.stdout.isatty():
-        _t.set_color(False)
-    COLOR = _t.COLOR
+    _t.set_color(storage.load_theme() == "color" and not args.no_color)
     try:
         if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1689,6 +1840,26 @@ def main():
 
         if cmd in ("help", "h", "?"):
             print(panel("命令", help_lines(), 62))
+            continue
+
+        if cmd == "setting":
+            current = "色彩模式" if _t.COLOR else "朴素模式"
+            picked = menu("显示设置", [
+                ("朴素模式", "plain", "所有文字使用终端默认色"),
+                ("色彩模式", "color", "装备品质和日志按当前方案着色"),
+            ], subtitle="当前：" + current)
+            if picked not in ("plain", "color"):
+                continue
+            try:
+                storage.save_theme(picked)
+            except OSError as e:
+                print(c("  设置未保存（%s）" % e, "red"))
+                continue
+            active = _t.set_color(picked == "color" and not args.no_color)
+            if picked == "color" and not active:
+                print("  已保存色彩模式；本次仍以朴素模式显示。")
+            else:
+                print("  已切换为%s。" % ("色彩模式" if active else "朴素模式"))
             continue
 
         if cmd in ("clear", "cls"):
@@ -1840,7 +2011,7 @@ def main():
             continue
 
         if cmd in ("gear", "g"):
-            print(show_gear(p))
+            gear_menu(p)
             continue
 
         if cmd in ("common", "cp", "gp"):
@@ -1922,8 +2093,8 @@ def main():
             if slot is None:
                 print(c("  这个部位没有对应槽位", "red"))
                 continue
-            if g < -0.01 and not confirm("%s 会让战力 -%d，仍要换？" % (
-                    it["name"], int(-g))):
+            if g < -gear.POWER_EPSILON and not confirm("%s 会让战力 %+.2f，仍要换？" % (
+                    it["name"], g)):
                 print(c("  已取消", "gray"))
                 continue
             p["bag"].remove(it)

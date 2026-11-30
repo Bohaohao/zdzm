@@ -7,6 +7,12 @@
   四字段分离            —— item-growth.json proposal_constraints
   12 字段结算信封        —— drop-and-pity.json settlement_receipt
 """
+from collections import Counter
+from functools import lru_cache
+
+from zdzm.data import monsters as MS
+from zdzm.data import zones as Z
+
 
 # ---------------------------------------------------------------- profile 表
 # tier 决定品质分布；drop_pct / rare_pct 是我填的 provisional
@@ -68,24 +74,109 @@ SLOTS = {
 PREFIX = ["锋锐的", "厚重的", "灵动的", "凶戾的", "沉稳的", "残缺的"]
 WEAPON_NAME = "长兵"
 
+# §7.2：装备品质只决定条数；每条独立抽类型、品质和档内幅度。
+_AFFIX_COUNT = (0, 2, 3, 4, 5)
+_AFFIX_QUALITY_WEIGHTS = (50, 30, 14, 5, 1)
+_AFFIX_POOL = {
+    "weapon": ("atk", "crit", "aps_pct", "lifesteal_pct"),
+    "amulet": ("hp", "def", "crit", "lifesteal_pct", "dr_pct"),
+    "ring": ("atk", "hp", "aps_pct", "lifesteal_pct"),
+    **dict.fromkeys(("helm", "body", "belt"), ("hp", "def", "atk", "dr_pct")),
+    **dict.fromkeys(("bracer", "boots"), ("aps_pct", "hp", "def", "crit")),
+}
+_FLAT_AFFIX_RANGES = ((8, 10), (11, 14), (15, 20), (22, 28), (30, 38))
+_PCT_AFFIX_RANGES = {
+    "crit":         ((5, 9), (10, 14), (15, 19), (20, 24), (25, 30)),
+    "aps_pct":      ((10, 14), (15, 19), (20, 25), (26, 32), (33, 40)),
+    "lifesteal_pct": ((10, 14), (15, 19), (20, 24), (25, 29), (30, 35)),
+    "dr_pct":       ((5, 8), (9, 12), (13, 16), (17, 20), (21, 25)),
+}
+
+
+def monster_profile(region, monster_key):
+    monster = MS.get(monster_key)
+    tier = monster["tier"]
+    return monster.get("pool") if tier == "BOSS" else "HG_DROP_%s_%s" % (region, tier)
+
+
+def _base_item_value(slot, level, quality):
+    value = slot["base"] * (1 + slot["scale"] * max(0, level - 1)) * (1 + quality * 0.22)
+    return int(round(value, 1))
+
+
+def _affix_means(level, profile_counts):
+    """按预期掉落件数加权，和玩家当前保底、实际掷出的装备无关。"""
+    mass = [0.0] * len(QUALITY_NAMES)
+    for profile, encounters in profile_counts.items():
+        pf = PROFILES.get(profile)
+        if pf is None:
+            continue
+        tier = pf["tier"]
+        pity = PITY.get("PITY_HG_" + tier)
+        forced = 1 / pity["need"] if pity else 0
+        floor = pity["min_quality"] if pity else 0
+        count = pf.get("count", 1)
+        expected = encounters * (1 - forced) * pf["drop"] / 100 * count
+        guaranteed = encounters * forced * max(1, count)
+        weights = QUALITY_WEIGHTS[tier]
+        total = sum(weights)
+        for qi, weight in enumerate(weights):
+            mass[qi] += expected * weight / total
+            mass[max(floor, qi)] += guaranteed * weight / total
+
+    total = sum(mass)
+    sums, slots = Counter(), Counter()
+    for slot in SLOTS.values():
+        stat = slot["main"]
+        if stat not in _PCT_AFFIX_RANGES:
+            sums[stat] += sum(w * _base_item_value(slot, level, qi) for qi, w in enumerate(mass))
+            slots[stat] += 1
+    return {stat: value / (total * slots[stat]) for stat, value in sums.items()}
+
+
+@lru_cache(maxsize=None)
+def _stage_affix_means(stage_key):
+    stage = Z.get(stage_key)
+    counts = Counter(monster_profile(stage["region"], monster_key)
+                     for wave in stage["waves"] for monster_key in wave)
+    return _affix_means(stage["level"], counts)
+
+
+@lru_cache(maxsize=64)
+def _profile_affix_means(profile_key, level):
+    return _affix_means(level, {profile_key: 1})
+
+
+def _roll_affixes(slot, count, means, rng):
+    pool = _AFFIX_POOL[slot]
+    rolls = []
+    for _ in range(count):
+        stat = rng.choice(pool)
+        quality = quality_index(_AFFIX_QUALITY_WEIGHTS, rng)
+        if stat in _PCT_AFFIX_RANGES:
+            value = rng.randint(*_PCT_AFFIX_RANGES[stat][quality]) / 10
+        else:
+            value = max(1, round(means[stat] * rng.randint(*_FLAT_AFFIX_RANGES[quality]) / 100))
+        rolls.append({"stat": stat, "quality": quality, "value": value})
+    return rolls
+
 
 def quality_index(weights, rng):
     return rng.weighted([(i, w) for i, w in enumerate(weights)])
 
 
-def make_item(profile_key, level, rng, min_quality=0):
+def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None):
     pf = PROFILES[profile_key]
     qi = quality_index(QUALITY_WEIGHTS[pf["tier"]], rng)
     if qi < min_quality:
         qi = min_quality
     slot = rng.choice(list(SLOTS.keys()))
     sd = SLOTS[slot]
-    k = max(0, level - 1)
-    value = sd["base"] * (1 + sd["scale"] * k) * (1 + qi * 0.22)
     name = PREFIX[rng.randint(0, len(PREFIX) - 1)] + (
         WEAPON_NAME if slot == "weapon" else sd["name"])
-    return {
-        "instance_id": "itm_%06d" % rng.randint(1, 999999),
+    serial = rng.randint(1, 999999)
+    item = {
+        "instance_id": "itm_%06d" % serial,
         "name": name,
         "slot": slot,
         "slot_name": sd["name"],
@@ -93,11 +184,18 @@ def make_item(profile_key, level, rng, min_quality=0):
         "quality_name": QUALITY_NAMES[qi],
         "ilvl": level,
         "main": sd["main"],
-        "value": int(round(value, 1)),
+        "value": _base_item_value(sd, level, qi),
     }
+    count = _AFFIX_COUNT[qi]
+    if count:
+        means = (_stage_affix_means(stage_key) if stage_key is not None
+                 else _profile_affix_means(profile_key, level))
+        # 只派生，不推进结算随机流；整数标签跨进程稳定。
+        item["affixes"] = _roll_affixes(slot, count, means, rng.fork(serial))
+    return item
 
 
-def roll(state, profile_key, level, rng):
+def roll(state, profile_key, level, rng, *, stage_key=None):
     """返回 (settlements, receipts)。
 
     settlement 四字段：quality / rare_eligibility / pity_progress / ownership
@@ -131,7 +229,7 @@ def roll(state, profile_key, level, rng):
     min_q = PITY[pool_key]["min_quality"] if (forced and pool_key) else 0
 
     for i in range(count):
-        item = make_item(profile_key, level, rng, min_q)
+        item = make_item(profile_key, level, rng, min_q, stage_key=stage_key)
         rare_ok = rng.chance(pf["rare"])
         settlements.append({
             "quality": item["quality"],

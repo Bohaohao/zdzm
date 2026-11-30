@@ -10,6 +10,9 @@ M1 只有第一层。
 from zdzm.data import classes as C
 from zdzm.data import monsters as M
 
+LIFESTEAL_CAP = 8.0
+EQUIP_DR_CAP = 10.0
+
 
 def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
     cls = C.CLASSES[cls_key]
@@ -21,12 +24,9 @@ def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
         "name": disp,                   # 玩家显示名 = 昵称（战斗日志等全用这个）
         "nickname": disp,               # 存档列表用
         "level": level,
-        "alive": True,
 
         # 战斗资源（临时态，不入存档）
-        "resource": 0,
         "ultimate": 0.0,
-        "realm": False,                 # 洞明
         "combo": 0,
         "combo_expire_at": 0.0,
         "last_valid_attack_at": 0.0,
@@ -71,37 +71,44 @@ def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
         "instance_clears": [],
     }
     recalc(a)
-    a["hp"] = a["max_hp"]
+    reset_vitals(a)
     return a
+
+
+def reset_vitals(a):
+    """恢复到新角色的生命和战斗资源起点。"""
+    a.update(alive=True, hp=a["max_hp"], resource=0, realm=False)
 
 
 def recalc(a):
     """幂等重算：任何一次重算都必须和初始化一次结果一致。
 
-    顺序照 18 号契约 §三：等级裸装 -> 装备 -> 强化/进阶 -> 套装 -> 临时。
-    M4 覆盖前两层（强化并入装备的 plus）。
+    顺序照 18 号契约 §三：等级裸装 -> 装备（强化主属性与词条）-> 套装 -> 临时。
     """
     cls = C.CLASSES[a["cls"]]
     lv = a["level"]
-    hp = cls["base_hp"] + cls["hp_per_lvl"] * (lv - 1)
-    atk = cls["base_atk"] + cls["atk_per_lvl"] * (lv - 1)
-    df = cls["base_def"] + cls["def_per_lvl"] * (lv - 1)
+    stats = {
+        "hp": cls["base_hp"] + cls["hp_per_lvl"] * (lv - 1),
+        "atk": cls["base_atk"] + cls["atk_per_lvl"] * (lv - 1),
+        "def": cls["base_def"] + cls["def_per_lvl"] * (lv - 1),
+        "crit": float(cls["crit"]),
+        "aps_pct": 0.0, "lifesteal_pct": 0.0, "dr_pct": 0.0,
+    }
     mdf = cls["base_mdef"] + cls["mdef_per_lvl"] * (lv - 1)
-    crit = float(cls["crit"])
 
     for it in (a.get("equipped") or {}).values():
         if not it:
             continue
-        v = it["value"] * (1 + it.get("plus", 0) * 0.04)
-        m = it["main"]
-        if m == "atk":
-            atk += v
-        elif m == "def":
-            df += v
-        elif m == "hp":
-            hp += v
-        elif m == "crit":
-            crit += v
+        main = it["main"]
+        if main in stats:
+            stats[main] += it["value"] * (1 + it.get("plus", 0) * 0.04)
+        if affixes := it.get("affixes"):
+            for roll in affixes:
+                stat = roll["stat"]
+                if stat in stats:
+                    stats[stat] += roll["value"]
+
+    hp, atk, df, crit = stats["hp"], stats["atk"], stats["def"], stats["crit"]
 
     # 套装加成
     from zdzm.data import artifacts as A
@@ -139,7 +146,9 @@ def recalc(a):
     a["atk"] = round(atk)
     a["def"] = round(df)
     a["mdef"] = round(mdf)
-    a["aps"] = cls["aps"]
+    a["aps"] = cls["aps"] * (1 + stats["aps_pct"] / 100)
+    a["lifesteal_pct"] = min(LIFESTEAL_CAP, round(stats["lifesteal_pct"], 1))
+    a["dr_pct"] = min(EQUIP_DR_CAP, round(stats["dr_pct"], 1))
     a["crit"] = round(crit, 1)
     a["crit_mult"] = cls["crit_mult"]
     if a.get("hp", 0) > a["max_hp"]:

@@ -24,6 +24,16 @@ def _res_gen(p):
     return CP.multipliers(p)["res_gen"]
 
 
+def _apply_lifesteal(p, damage):
+    pct = p["lifesteal_pct"]
+    if not pct or p["hp"] >= p["max_hp"]:
+        return 0
+    # 词条精度 0.1 个百分点，避免浮点误差吞掉整数回复。
+    heal = min(p["max_hp"] - p["hp"], damage * round(pct * 10) // 1000)
+    p["hp"] += heal
+    return heal
+
+
 class Battle:
     def __init__(self, player, spawn_fn, rng, ai=None, on_kill=None,
                  start_time=0.0, on_event=None):
@@ -44,9 +54,9 @@ class Battle:
         if not player["skills"]:
             auto_learn(player)
 
-        self._spawn()
-        self.tl.push(start_time, "ready", actor=player["id"])
+        self.tl.push(start_time, "ready", actor=player)
         self.tl.push(start_time, "decay", actor=player["id"])
+        self._spawn()
 
     # ---------------------------------------------------------------- 事件产出
     def _emit(self, kind, **kw):
@@ -71,13 +81,12 @@ class Battle:
 
     # ---------------------------------------------------------------- 事件分发
     def _on_ready(self, actor):
-        a = self._actor(actor)
-        if a is None or not a["alive"]:
+        if not actor["alive"]:
             return
-        if S.is_player(a):
-            self._player_act(a)
-        else:
-            self._monster_act(a)
+        if actor is self.player:
+            self._player_act(actor)
+        elif actor is self.monster:
+            self._monster_act(actor)
 
     def _on_cast_done(self, actor):
         p = self.player
@@ -109,12 +118,8 @@ class Battle:
             self.tl.push_delay(DECAY_INTERVAL, "decay", actor=p["id"])
 
     def _on_spawn(self):
-        if self.over:
-            return
-        self._spawn()
-        if self.monster is None:
-            return
-        self.tl.push(self.tl.now, "ready", actor=self.monster["id"])
+        if not self.over:
+            self._spawn()
 
     # ---------------------------------------------------------------- 玩家行动
     def _player_act(self, p):
@@ -123,7 +128,7 @@ class Battle:
             return
         m = self.monster
         if m is None or not m["alive"]:
-            self.tl.push(now + 0.2, "ready", actor=p["id"])
+            self.tl.push(now + 0.2, "ready", actor=p)
             return
 
         # 回春：每 5 秒回一次最大生命百分比
@@ -168,7 +173,9 @@ class Battle:
             p["combo"] = 0
         seg = p["combo"]
 
+        hp_before = m["hp"]
         dmg, crit = self._deal_damage(p, m)
+        healed = _apply_lifesteal(p, hp_before - m["hp"])
         gain = cls["combo_gain"][seg] * A.resource_gain_mult(p) * _res_gen(p)
         before = p["resource"]
         gain = int(round(gain))
@@ -185,7 +192,7 @@ class Battle:
                    src_name=p["name"], dst_name=m["name"],
                    value=dmg, crit=crit, hp_after=m["hp"], max_hp=m["max_hp"],
                    combo=seg + 1, gain=gain, overflow=overflow,
-                   resource=p["resource"])
+                   resource=p["resource"], lifesteal=healed)
 
         self._check_realm()
         self._schedule(p)
@@ -217,6 +224,7 @@ class Battle:
         mult = sk["mult"][lv - 1]
         total = 0
         crits = 0
+        hp_before = m["hp"]
         for _ in range(sk["hits"]):
             if m["hp"] <= 0:
                 break
@@ -230,6 +238,7 @@ class Battle:
         if p["realm"] and sk.get("realm_add"):
             add_dmg, _ = self._deal_damage(p, m, sk["realm_add"][lv - 1], can_crit=False)
             total += add_dmg
+        healed = _apply_lifesteal(p, hp_before - m["hp"])
 
         # 生势
         gain = sk["gain"][lv - 1]
@@ -310,7 +319,7 @@ class Battle:
                    cost=cost, gain=gain, overflow=overflow,
                    add=add_dmg, realm=p["realm"],
                    hp_after=m["hp"], max_hp=m["max_hp"],
-                   resource=p["resource"])
+                   resource=p["resource"], lifesteal=healed)
 
         self._check_realm()
         if m["hp"] <= 0:
@@ -393,7 +402,7 @@ class Battle:
             return
 
         if not self.over:
-            self.tl.push(self.tl.now + 1.0 / m["aps"], "ready", actor=m["id"])
+            self.tl.push_delay(1.0 / m["aps"], "ready", actor=m)
 
     # ---------------------------------------------------------------- 结算
     def _deal_damage(self, src, dst, mult=1.0, can_crit=True):
@@ -422,9 +431,13 @@ class Battle:
             raw *= src["crit_mult"]
         dmg = max(1, int(round(raw)))
 
-        if S.is_player(dst) and dst.get("dr_buff"):
-            if now < dst["dr_buff"]["until"]:
-                dmg = max(1, int(round(dmg * (1 - dst["dr_buff"]["value"] / 100.0))))
+        if S.is_player(dst):
+            remaining = 1 - dst["dr_pct"] / 100
+            buff = dst.get("dr_buff")
+            if buff and now < buff["until"]:
+                remaining *= 1 - buff["value"] / 100
+            if remaining != 1:
+                dmg = max(1, round(dmg * remaining))
 
         dst["hp"] = max(0, dst["hp"] - dmg)
         if S.is_player(src):
@@ -457,9 +470,8 @@ class Battle:
 
     # ---------------------------------------------------------------- 工具
     def _schedule(self, p):
-        cls = C.CLASSES[p["cls"]]
-        aps = cls["aps"] * self._haste_mult(p)
-        self.tl.push(self.tl.now + 1.0 / aps, "ready", actor=p["id"])
+        aps = p["aps"] * self._haste_mult(p)
+        self.tl.push_delay(1.0 / aps, "ready", actor=p)
 
     def _haste_mult(self, p):
         lv = p["passives"].get("C01_P03", 0)
@@ -467,12 +479,6 @@ class Battle:
             return 1 + PASSIVES["C01_P03"]["haste"][lv - 1] / 100.0
         return 1.0
 
-    def _actor(self, aid):
-        if self.player["id"] == aid:
-            return self.player
-        if self.monster and self.monster["id"] == aid:
-            return self.monster
-        return None
 
     def _spawn(self):
         m = self.spawn_fn()
@@ -484,3 +490,5 @@ class Battle:
         self.monster = m
         self._emit("spawn", actor=m["id"], name=m["name"], hp=m["max_hp"],
                    tier=m.get("tier", "COMMON"), level=m.get("level", 1))
+        # 日志 ID 可以复用；行动事件属于这次出场的怪物对象。
+        self.tl.push(self.tl.now, "ready", actor=m)

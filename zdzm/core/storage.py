@@ -14,7 +14,7 @@ import time
 import uuid
 
 SAVE_DIR = os.path.join(os.path.expanduser("~"), ".zdzm")
-SCHEMA = 2
+SCHEMA = 3
 
 # 与战斗无关、需要跨会话保留的字段
 PERSIST = [
@@ -59,6 +59,24 @@ def ensure_dir():
     os.makedirs(SAVE_DIR, exist_ok=True)
 
 
+def load_theme():
+    try:
+        with open(os.path.join(SAVE_DIR, "theme"), encoding="utf-8") as f:
+            return "plain" if f.read().strip() == "plain" else "color"
+    except (OSError, ValueError):
+        return "color"
+
+
+def save_theme(theme):
+    # 不用 .json 后缀，偏好不是角色存档，清档也不应删除。
+    ensure_dir()
+    path = os.path.join(SAVE_DIR, "theme")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(theme + "\n")
+    os.replace(tmp, path)
+
+
 def serialize(p, campaign=None):
     d = {"schema_version": SCHEMA, "saved_at": time.time()}
     for k in PERSIST:
@@ -99,6 +117,14 @@ def load(char_id):
         raise SaveError("存档 %s 读不出来（%s）" % (char_id[:6], e))
     if not isinstance(data, dict):
         raise SaveError("存档 %s 格式不对" % char_id[:6])
+    # v2 把类型当成键，一个类型只能有一条；读档时只转换结构，不重掷。
+    try:
+        for items in ((data.get("equipped") or {}).values(), data.get("bag") or ()):
+            for item in items:
+                if item and isinstance(old := item.get("affixes"), dict):
+                    item["affixes"] = [dict(roll, stat=stat) for stat, roll in old.items()]
+    except (AttributeError, TypeError, ValueError) as e:
+        raise SaveError("存档 %s 装备格式不对（%s）" % (char_id[:6], e)) from e
     return data
 
 

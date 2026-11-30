@@ -7,6 +7,7 @@
 import uuid
 
 from zdzm.core.state import recalc
+from zdzm.data import classes as C
 
 # 玩家可用的槽位顺序（展示用）
 SLOT_ORDER = ["weapon", "helm", "body", "bracer", "belt", "boots", "amulet", "ring1", "ring2"]
@@ -19,12 +20,15 @@ SLOT_NAMES = {
     "ring1": "戒指1", "ring2": "戒指2",
 }
 QUALITY_NAMES = ["普通", "精良", "稀有", "史诗", "传说"]
+POWER_EPSILON = 0.01
 
 
 def power(p):
     """角色综合战力。"""
     dps = p["atk"] * (1 + p["crit"] / 100.0 * 0.75)
+    dps *= p["aps"] / C.CLASSES[p["cls"]]["aps"]
     ehp = p["max_hp"] * (1 + p["def"] / 600.0)
+    ehp *= (1 + p["lifesteal_pct"] / 100) / (1 - p["dr_pct"] / 100)
     return (max(1.0, dps) ** 0.65) * (max(1.0, ehp) ** 0.35) * 10.0
 
 
@@ -38,13 +42,20 @@ def targets_for(p, item):
 
 def gain_on(p, item, slot):
     """换上后战力变化。"""
-    cur = p["equipped"].get(slot)
+    worn = p["equipped"]
+    had_slot = slot in worn
+    cur = worn.get(slot)
+    hp = p["hp"]
     base = power(p)
-    p["equipped"][slot] = item
+    worn[slot] = item
     recalc(p)
     new = power(p)
-    p["equipped"][slot] = cur
+    if had_slot:
+        worn[slot] = cur
+    else:
+        del worn[slot]
     recalc(p)
+    p["hp"] = hp
     return new - base
 
 
@@ -80,41 +91,45 @@ def try_equip(p, item):
     return True, old
 
 
-# 属性权重：用于背包排序与一键换装的粗略比较
-SCORE_WEIGHT = {"atk": 3.0, "def": 1.2, "hp": 0.25, "crit": 8.0}
+# 静态排序不随玩家当前穿戴和词条上限变化。
+SCORE_WEIGHT = {"atk": 3.0, "def": 1.2, "hp": 0.25, "crit": 8.0,
+                "aps_pct": 4.0, "lifesteal_pct": 2.0, "dr_pct": 4.0}
 
 
 def score(item):
-    """装备综合评分（provisional，仅用于排序与"更好"判断）。"""
+    """单件装备静态评分（provisional），用于背包排序，不代表换装收益。"""
     w = SCORE_WEIGHT.get(item.get("main"), 1.0)
-    return round(item.get("value", 0) * w
+    bonus = 0
+    if affixes := item.get("affixes"):
+        bonus = sum(SCORE_WEIGHT.get(roll["stat"], 0) * roll["value"] for roll in affixes)
+    return round(item.get("value", 0) * w + bonus
                  + item.get("quality", 0) * 8
                  + item.get("plus", 0) * 5
                  + item.get("ilvl", 0) * 1.5, 1)
 
 
 def equip_best(p):
-    """把背包里比身上更好的都换上。返回 (件数, 明细)。"""
+    """按槽换上能提升战力的装备，返回 (槽位, 新装备, 旧装备) 列表。"""
+    bag = p["bag"]
+    hp = p["hp"]
     moved = []
     for slot in SLOT_ORDER:
-        cur = p["equipped"].get(slot)
         base = slot.rstrip("0123456789")
-        cand = None
-        for it in p["bag"]:
-            if it.get("slot") != base:
-                continue
-            if cand is None or score(it) > score(cand):
-                cand = it
-        if cand is None:
-            continue
-        if cur is None or score(cand) > score(cur):
-            p["bag"].remove(cand)
-            if cur:
-                p["bag"].append(cur)
-            p["equipped"][slot] = cand
-            moved.append((slot, cand, cur))
+        cand, best = None, POWER_EPSILON
+        for it in bag:
+            if it["slot"] == base:
+                gain = gain_on(p, it, slot)
+                if gain > best:
+                    cand, best = it, gain
+        if cand is not None:
+            bag.remove(cand)
+            old = equip(p, cand, slot)
+            if old:
+                bag.append(old)
+            moved.append((slot, cand, old))
     if moved:
-        recalc(p)
+        # 只受最终生命上限影响，不受一键换装的中间配装影响。
+        p["hp"] = min(hp, p["max_hp"])
     return moved
 
 
@@ -169,29 +184,6 @@ def strengthen(p, item):
     return True
 
 
-def auto_strengthen(p, reserve_ratio=0.25):
-    """把当前装备平均强化，留一部分金币。返回强化次数。"""
-    n = 0
-    for _ in range(60):
-        budget = p.get("gold", 0) * (1 - reserve_ratio)
-        cand = None
-        low = 99
-        for it in p["equipped"].values():
-            if not it:
-                continue
-            pl = it.get("plus", 0)
-            if pl < low and pl < STRENGTHEN_MAX and strengthen_cost(it) <= budget:
-                low = pl
-                cand = it
-        if cand is None:
-            break
-        if not strengthen(p, cand):
-            break
-        recalc(p)
-        n += 1
-    return n
-
-
 # ---------------------------------------------------------------- 进阶
 # 策划案约束（item-growth.json）：
 #   必须原子保留 source_instance_id、强化状态、新实例 lineage
@@ -233,30 +225,3 @@ def advance(p, item):
     new["superseded_by"] = None
     item["superseded_by"] = new["instance_id"]
     return new
-
-
-def auto_advance(p, min_quality=2):
-    """把身上低于阈值的装备自动进阶（材料够就进）。返回次数。"""
-    n = 0
-    for _ in range(12):
-        cand = None
-        for it in p["equipped"].values():
-            if not it:
-                continue
-            if it["quality"] < min_quality and can_advance(p, it):
-                cand = it
-                break
-        if cand is None:
-            break
-        slot = None
-        for s2, it2 in p["equipped"].items():
-            if it2 is cand:
-                slot = s2
-                break
-        new = advance(p, cand)
-        if new is None:
-            break
-        p["equipped"][slot] = new
-        recalc(p)
-        n += 1
-    return n

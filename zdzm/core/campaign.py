@@ -82,7 +82,7 @@ class Campaign:
         self.resume()
         self.say("region_enter", name=Z.REGIONS_BY_KEY[region_key]["name"],
                  stages=len(stages))
-        self.new_battle()
+        self._start_dungeon_battle()
         return True
 
     def farm_region(self, region_key):
@@ -96,7 +96,7 @@ class Campaign:
         self.stage = stages[0]
         self.mode = "region_loop"
         self.resume()
-        self.new_battle()
+        self._start_dungeon_battle()
         return True
 
     def farm_stage(self, stage_key):
@@ -131,7 +131,8 @@ class Campaign:
         self.t = self.battle.tl.now if self.battle else self.t
         self.instance_t0 = self.t
         self.instance_limit = inst.get("time_limit") or 0
-        self.new_battle()
+        self.resume()
+        self._start_dungeon_battle()
         self.say("instance_enter", name=inst["name"], level=inst["level"],
                  limit=self.instance_limit, waves=len(self.waves))
         return True
@@ -183,6 +184,12 @@ class Campaign:
                              on_kill=self.on_kill, start_time=self.t,
                              on_event=self.on_event)
 
+    def _start_dungeon_battle(self):
+        S.reset_vitals(self.p)
+        # 新时间轴没有旧副本的读条事件，首击也不承接旧连段。
+        self.p.update(casting=None, combo=0)
+        self.new_battle()
+
     # ---------------------------------------------------------------- 回调
     def _check_collect(self):
         got = COL.check(self.p)
@@ -197,13 +204,14 @@ class Campaign:
             cl.append(stage)
 
     def on_kill(self, mon):
+        tier = mon.get("tier", "COMMON")
         reg = None
         if self.mode != "instance" and self.stage in Z.STAGES:
             reg = Z.STAGES[self.stage]["region"]
         if reg:
             kr = self.p.setdefault("kill_region", {})
             kr[reg] = kr.get(reg, 0) + 1
-        if mon.get("tier") == "BOSS":
+        if tier == "BOSS":
             bk = self.p.setdefault("boss_kills", {})
             bk[mon["key"]] = bk.get(mon["key"], 0) + 1
         self._check_collect()
@@ -216,15 +224,15 @@ class Campaign:
             settlements, receipts = [], []      # 副本统一在通关时结算
         else:
             st = Z.get(self.stage)
-            settlements, receipts = drop.roll(
-                self.p, st["pool"], st["level"], self.rng)
+            pool = drop.monster_profile(st["region"], mon["key"])
+            settlements, receipts = drop.roll(self.p, pool, st["level"], self.rng,
+                                               stage_key=self.stage)
             for s0 in settlements:
                 s0["item"]["src"] = "%s %s" % (self.stage, st["name"])
         for s in settlements:
             self.loot.append(s)
         self.receipts.extend(receipts)
 
-        tier = mon.get("tier", "COMMON")
         mat = {"MAJOR": 1, "BOSS": 3}.get(tier, 0)
         if mat:
             mats = self.p.setdefault("materials", {})
@@ -277,12 +285,6 @@ class Campaign:
             self.say("levelup", level=p["level"])
             S.recalc(p)
             auto_learn(p)
-            g0 = p.get("gold", 0)
-            n_str = gear.auto_strengthen(p)
-            n_adv = gear.auto_advance(p)
-            if n_str or n_adv:
-                self.say("auto_growth", strengthen=n_str, advance=n_adv,
-                         cost=g0 - p.get("gold", 0))
             p["hp"] = p["max_hp"]
             p["mp"] = p.get("max_mp", 0)
 
@@ -320,7 +322,7 @@ class Campaign:
                 if self.mode == "region_loop":
                     self.region_idx = 0
                     self.stage = self.region_stages[0]
-                    self.new_battle()
+                    self._start_dungeon_battle()
                     return
                 self.mode = "town"
                 return
@@ -456,10 +458,7 @@ class Campaign:
         # 否则第 5 次死亡会"报损失但不扣"，复活状态也留在死亡态。
         p["gold"] = gold_before - lost_gold
         p["xp"] = xp_before - lost_xp
-        p["alive"] = True
-        p["hp"] = p["max_hp"]
-        p["resource"] = 0
-        p["realm"] = False
+        S.reset_vitals(p)
         p["cd"] = {}
         p["casting"] = None
         p["p01_bonus"] = 0

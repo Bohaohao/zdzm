@@ -3,6 +3,7 @@
 
     python3 selftest.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -54,6 +55,23 @@ recalc(p20)
 recalc(p20)
 after = (p20["max_hp"], p20["atk"], p20["def"])
 check("属性重算幂等", before == after, "%s != %s" % (before, after))
+
+# 首只怪的下次行动尚在队列时，玩家击杀它，下一只同 ID 的怪出场。
+first = make_monster("shan_hou")
+first.update(hp=60, max_hp=60, aps=0.5)
+second = make_monster("shi_pi")
+second["aps"] = 1.0
+enemies = iter((first, second))
+starter = make_player("C01", 1)
+starter["crit"] = 0
+wave = Battle(starter, lambda: next(enemies, None), Rng(7))
+events = wave.run(2.5)
+check("首只怪出场即可攻击",
+      [e["t"] for e in events if e["kind"] == "hurt" and e["name"] == first["name"]] == [0.0])
+second_at = next(e["t"] for e in events if e["kind"] == "spawn" and e["name"] == second["name"])
+second_hits = [e["t"] for e in events if e["kind"] == "hurt" and e["name"] == second["name"]]
+check("下一只怪只按自己的攻速行动", second_hits == [second_at, round(second_at + 1, 3)],
+      "实际 %s" % second_hits)
 
 # ---------------------------------------------------------------- 2. 连段生势
 p, b = new_battle(seed=1, mon="dummy")
@@ -204,8 +222,6 @@ from zdzm.core import drop
 check("花果山共 18 关", len(Z.ORDER) == 18, "实际 %d" % len(Z.ORDER))
 check("首关是 1-1", Z.first_key() == "1-1")
 check("末关是 6-4", Z.last_key() == "6-4")
-check("每关都有掉落池",
-      all(Z.STAGES[k].get("pool") for k in Z.ORDER))
 check("每关波次非空",
       all(Z.STAGES[k]["waves"] for k in Z.ORDER))
 boss_like = [k for k in Z.ORDER if Z.STAGES[k]["type"] in ("BOSS", "OPTIONAL")]
@@ -214,6 +230,34 @@ major_stages = [k for k in Z.ORDER if Z.STAGES[k]["type"] == "MAJOR"]
 check("MAJOR 关 4 个", len(major_stages) == 4, str(major_stages))
 
 # ---------------------------------------------------------------- 13. 掉落
+from zdzm.core.campaign import Campaign
+
+boss_pools = {
+    "mi_hou_wang": "HG_DROP_MACAQUE_PUBLIC",
+    "peng_mo": "HG_DROP_PENG_OPTIONAL",
+    "jiao_mo": "HG_DROP_JIAO_PUBLIC",
+    "sha_mo": "HG_DROP_SHARK_PUBLIC",
+}
+wrong_sources = []
+for stage in Z.STAGES.values():
+    camp = Campaign(make_player("C01", 20), Rng(7), stage=stage["key"])
+    mon = camp.battle.monster
+    while mon is not None:
+        tier = mon["tier"]
+        if tier == "BOSS":
+            expected = [(boss_pools[mon["key"]], None)] * 2
+        else:
+            pity_key = "PITY_HG_" + tier
+            camp.p["pity"][pity_key] = drop.PITY[pity_key]["need"] - 1
+            expected = [("HG_DROP_%s_%s" % (stage["region"], tier), pity_key)]
+        start = len(camp.receipts)
+        camp.on_kill(mon)
+        actual = [(r["source_profile"], r["pity_pool_key"]) for r in camp.receipts[start:]]
+        if actual != expected:
+            wrong_sources.append("%s %s: %s" % (stage["key"], mon["key"], actual))
+        mon = camp.spawn()
+check("各关按实际击杀来源结算掉落", not wrong_sources, "; ".join(wrong_sources))
+
 rng = Rng(7)
 st = {"char_id": "t", "pity": {}}
 settlements, receipts = drop.roll(st, "HG_DROP_MACAQUE_PUBLIC", 6, rng)
@@ -246,7 +290,6 @@ check("COMMON 与 ELITE 保底池分离",
       "PITY_HG_COMMON" in st3["pity"] and "PITY_HG_ELITE" not in st3["pity"])
 
 # ---------------------------------------------------------------- 14. push 推进
-from zdzm.core.campaign import Campaign
 pp = make_player("C01", 1)
 camp = Campaign(pp, Rng(1), mode="push", stage="6-4")
 camp.on_stage_clear()
@@ -364,6 +407,18 @@ pa["materials"] = {gear.MAT_ADVANCE: 10}
 old_item = {"instance_id": "i_old", "name": "测试长兵", "slot": "weapon",
             "quality": 1, "quality_name": "精良", "main": "atk", "value": 60,
             "ilvl": 10, "plus": 3}
+
+# 即使金币、材料充足且装备可升级，角色升级也不替玩家消费。
+pu = make_player("C01", 10)
+pu.update(char_id="manual_growth", gold=50000, materials={gear.MAT_ADVANCE: 10},
+          equipped={"weapon": dict(old_item)})
+Campaign(pu, Rng(1)).gain_xp(C.xp_to_next(10))
+saved = storage.load("manual_growth")
+check("角色升级不自动花金币或材料，不改变装备",
+      saved is not None and saved["level"] == 11 and saved["gold"] == 50000
+      and saved["materials"] == {gear.MAT_ADVANCE: 10}
+      and saved["equipped"]["weapon"] == old_item)
+
 new_item = gear.advance(pa, old_item)
 check("进阶提升物品等级", new_item["ilvl"] == 14, "ilvl=%s" % new_item["ilvl"])
 check("进阶提升品质", new_item["quality"] == 2)
@@ -391,12 +446,56 @@ check("牛魔首通给套装",
 check("副本不参与 push 链",
       not any(k in Z.STAGES for k in I.INSTANCES))
 
+def leave_battle_state(p):
+    p.update(hp=37, resource=88, realm=True, combo=2,
+             casting={"skill": "C01_A05", "done_at": 7})
+
+
+def starts_fresh(p):
+    return (p["hp"] == p["max_hp"] and p["resource"] == 0 and not p["realm"]
+            and p["combo"] == 0 and p["casting"] is None)
+
+
+pd = make_player("C01", 10)
+gear.equip(pd, dict(w, slot="amulet", main="hp", value=75), "amulet")
+cd = Campaign(pd, Rng(1), mode="town")
+leave_battle_state(pd)
+cd.enter_region("MOUNTAIN")
+first_entry = starts_fresh(pd)
+pd.update(hp=37, resource=35)
+cd.on_stage_clear()
+check("同一趟主线副本换关不补血、不重置战势",
+      cd.stage == "1-2" and pd["hp"] == 37 and pd["resource"] == 35)
+leave_battle_state(pd)
+cd.enter_region("MOUNTAIN")
+check("主线副本每次从入口满血开局并重置战势",
+      first_entry and starts_fresh(pd) and cd.stage == "1-1")
+
+leave_battle_state(pd)
+cd.farm_region("MOUNTAIN")
+first_round = starts_fresh(pd)
+for _ in cd.region_stages[:-1]:
+    cd.on_stage_clear()
+leave_battle_state(pd)
+cd.on_stage_clear()
+check("整区循环每轮回入口都恢复初始生命和战势",
+      first_round and starts_fresh(pd) and cd.stage == "1-1")
+
 # 副本通关发奖
 pc = make_player("C01", 15)
 pc["char_id"] = "x"
 camp5 = Campaign(pc, Rng(1), mode="push")
+leave_battle_state(pc)
+camp5.paused = True
 camp5.enter_instance("dragon_old")
-check("进入副本后模式为 instance", camp5.mode == "instance")
+check("重新进入隐藏副本满血开局、战势归零，不延续暂停",
+      camp5.mode == "instance" and starts_fresh(pc) and not camp5.paused)
+pc.update(hp=0, alive=False, resource=88, realm=True)
+camp5.battle.tl.now += 7
+left_before = camp5.instance_left()
+camp5.on_death()
+check("隐藏副本死亡重开恢复生命和战势，限时继续走",
+      pc["alive"] and starts_fresh(pc) and camp5.instance_left() < left_before)
 camp5.on_instance_clear()
 check("龙宫通关获得法宝", "ART_HG_TIDE_SEAL" in pc.get("artifacts_owned", []))
 check("法宝自动装备", pc.get("artifact") == "ART_HG_TIDE_SEAL")
@@ -771,6 +870,266 @@ try:
     storage.delete("drop_char")
 except Exception:
     pass
+
+# ---------------------------------------------------------------- 25. 装备词条
+print()
+print("=== 25. 装备词条 ===")
+from math import isclose
+
+mountain_pool = "HG_DROP_MOUNTAIN_COMMON"
+affix_samples = [drop.make_item(mountain_pool, 1, Rng(seed), floor)
+                 for floor in range(5) for seed in range(48)]
+part_affixes = {
+    "weapon": {"atk", "crit", "aps_pct", "lifesteal_pct"},
+    "amulet": {"hp", "def", "crit", "lifesteal_pct", "dr_pct"},
+    "ring": {"atk", "hp", "aps_pct", "lifesteal_pct"},
+    **dict.fromkeys(("helm", "body", "belt"), {"hp", "def", "atk", "dr_pct"}),
+    **dict.fromkeys(("bracer", "boots"), {"aps_pct", "hp", "def", "crit"}),
+}
+check("装备品质决定条数，各条只从对应部位的候选抽取",
+      all(len(it.get("affixes", ())) == (0, 2, 3, 4, 5)[it["quality"]]
+          and all(roll["stat"] in part_affixes[it["slot"]] for roll in it.get("affixes", ()))
+          for it in affix_samples))
+check("同件可混合词条品质，精良装备可出更高品质词条",
+      any(len({a["quality"] for a in it.get("affixes", ())}) > 1 for it in affix_samples)
+      and any(it["quality"] == 1 and any(a["quality"] > 1 for a in it["affixes"])
+              for it in affix_samples))
+epic_samples = (drop.make_item(mountain_pool, 1, Rng(seed), 3) for seed in range(8192))
+check("史诗可掉四条攻击且品质可不同",
+      any(it["quality"] == 3 and len(rolls := it["affixes"]) == 4
+          and all(a["stat"] == "atk" for a in rolls) and len({a["quality"] for a in rolls}) > 1
+          for it in epic_samples))
+
+base_rng, affix_rng = Rng(1), Rng(1)
+plain_drop = drop.make_item(mountain_pool, 1, base_rng)
+rich_drop = drop.make_item(mountain_pool, 1, affix_rng, 4)
+check("生成词条不消耗原掉落随机流",
+      plain_drop["quality"] == 0 and rich_drop["quality"] == 4
+      and plain_drop["instance_id"] == rich_drop["instance_id"] and base_rng.rand() == affix_rng.rand())
+
+early_rolls = [drop.make_item(mountain_pool, 1, Rng(seed), 4, stage_key="1-1")["affixes"]
+               for seed in range(96)]
+late_rolls = [drop.make_item("HG_DROP_EASTSEA_COMMON", 20, Rng(seed), 4, stage_key="6-4")["affixes"]
+              for seed in range(96)]
+boss_rolls = [drop.make_item("HG_DROP_SHARK_PUBLIC", 20, Rng(seed), 4, stage_key="6-4")["affixes"]
+              for seed in range(96)]
+attack_pairs = [(a, b) for early, late in zip(early_rolls, late_rolls)
+                for a, b in zip(early, late) if a["stat"] == "atk"]
+attack_rolls = [{(round(30.48 * i / 100), round(84.61 * i / 100))
+                 for i in range(low, high + 1)}
+                for low, high in ((8, 10), (11, 14), (15, 20), (22, 28), (30, 38))]
+check("平值按阶段同属性的掉落均值缩放",
+      attack_pairs and all(b["stat"] == "atk" and a["quality"] == b["quality"]
+                           and (a["value"], b["value"]) in attack_rolls[a["quality"]]
+                           for a, b in attack_pairs))
+check("同关不同掉落池共用均值，百分比跨关不放大",
+      late_rolls == boss_rolls
+      and all(a == b for early, late in zip(early_rolls, late_rolls) for a, b in zip(early, late)
+              if a["stat"] in ("crit", "aps_pct", "lifesteal_pct", "dr_pct")))
+
+ox_camp = Campaign(make_player("C01", 20), Rng(1), mode="town")
+ox_camp.enter_instance("ox")
+ox_camp.on_instance_clear()
+fixed_set = [it for it in ox_camp.p["equipped"].values() if it and it.get("set_key")]
+check("副本随机奖励出词条，首通固定套装不随机",
+      any(s["item"].get("affixes") for s in ox_camp.loot)
+      and fixed_set and all(not it.get("affixes") for it in fixed_set))
+
+affix_weapon = dict(w, quality=3, plus=5, affixes=[
+    {"stat": "atk", "quality": 2, "value": 5}, {"stat": "atk", "quality": 0, "value": 3},
+    {"stat": "crit", "quality": 3, "value": 2.2}, {"stat": "aps_pct", "quality": 3, "value": 3.0},
+])
+affix_armor = dict(w, slot="body", main="def", quality=2, value=20, affixes=[
+    {"stat": "def", "quality": 2, "value": 3}, {"stat": "hp", "quality": 2, "value": 7},
+    {"stat": "dr_pct", "quality": 1, "value": 1.1},
+])
+affix_player = make_player("C01", 1)
+gear.equip(affix_player, affix_weapon, "weapon")
+gear.equip(affix_player, affix_armor, "body")
+recalc(affix_player)
+check("同类攻击逐条叠加，强化只放大主属性",
+      (affix_player["atk"], affix_player["def"], affix_player["max_hp"],
+       affix_player["crit"], affix_player["dr_pct"]) == (104, 45, 627, 7.2, 1.1)
+      and isclose(affix_player["aps"], 1.236))
+
+plain_weapon = dict(affix_weapon, instance_id="plain", affixes=[])
+shopper = make_player("C01", 1)
+gear.equip(shopper, plain_weapon, "weapon")
+shopper["bag"] = [dict(plain_weapon, instance_id="plain_bag"), affix_weapon]
+first_bag = gear.sorted_bag(shopper)[0]
+gear.equip_best(shopper)
+check("重复词条都计入评分、背包排序与一键换装",
+      isclose(gear.score(affix_weapon) - gear.score(plain_weapon), 53.6)
+      and first_bag is affix_weapon and shopper["equipped"]["weapon"] is affix_weapon
+      and plain_weapon in shopper["bag"])
+
+affix_player["hp"] = affix_player["max_hp"]
+preview = gear.gain_on(affix_player, dict(affix_armor, affixes=[]), "body")
+check("换装预览计入词条且不扣生命、不改穿戴",
+      preview < 0 and affix_player["hp"] == 627 and affix_player["max_hp"] == 627
+      and affix_player["equipped"]["body"] is affix_armor)
+
+capped = make_player("C01", 1)
+leech = [{"stat": "lifesteal_pct", "quality": 4, "value": 3.5} for _ in range(3)]
+gear.equip(capped, dict(w, slot="amulet", main="hp", value=40, affixes=leech), "amulet")
+current = dict(w, instance_id="cap_worn", quality=4)
+gear.equip(capped, current, "weapon")
+overcap = dict(current, instance_id="overcap", affixes=leech)
+better = dict(current, instance_id="effective", value=42)
+capped["bag"] = [better, overcap]
+check("吸血已满时额外吸血不增加换装战力，背包仍按静态评分排序",
+      capped["lifesteal_pct"] == 8.0 and gear.sorted_bag(capped) == [overcap, better]
+      and gear.gain_on(capped, overcap, "weapon") == 0
+      and gear.gain_on(capped, better, "weapon") > 0)
+gear.equip_best(capped)
+check("一键换装跳过高评分的持平装备，选择真正提升",
+      capped["equipped"]["weapon"] is better and capped["bag"] == [overcap, current]
+      and not gear.equip_best(capped))
+
+ring_build = make_player("C01", 1)
+old_life = dict(r1, affixes=[{"stat": "hp", "quality": 2, "value": 15}])
+gear.equip(ring_build, old_life, "ring1")
+gear.equip(ring_build, dict(r1, instance_id="plain_ring2"), "ring2")
+ring_build["hp"] = ring_build["max_hp"]
+first_leech = dict(r1, instance_id="first_leech", affixes=leech)
+second_leech = dict(first_leech, instance_id="second_leech")
+next_life = dict(r1, instance_id="next_life", affixes=[{"stat": "hp", "quality": 3, "value": 20}])
+ring_build["bag"] = [first_leech, second_leech, next_life]
+gear.equip_best(ring_build)
+check("一键换第二枚戒指时重算上限，只按最终生命上限扣血",
+      ring_build["equipped"]["ring1"] is first_leech
+      and ring_build["equipped"]["ring2"] is next_life
+      and ring_build["lifesteal_pct"] == 8.0 and ring_build["max_hp"] == 640
+      and ring_build["hp"] == 635)
+
+affix_player["bag"] = [rich_drop]
+storage.save(affix_player)
+restored = make_player("C01", 1)
+storage.apply(restored, storage.load(affix_player["char_id"]))
+recalc(restored)
+check("背包和穿戴的词条品质、数值、次序和重复项存档往返不变",
+      restored["bag"][0]["affixes"] == rich_drop["affixes"]
+      and restored["equipped"]["weapon"]["affixes"] == affix_weapon["affixes"]
+      and restored["atk"] == affix_player["atk"] and restored["crit"] == affix_player["crit"])
+restored["equipped"].clear()
+recalc(restored)
+check("卸装备后词条撤销，背包中的词条不计入面板",
+      (restored["atk"], restored["def"], restored["max_hp"], restored["crit"],
+       restored["aps"], restored["lifesteal_pct"], restored["dr_pct"]) == (48, 22, 620, 5, 1.2, 0, 0))
+
+old_rolls = {"atk": {"quality": 2, "value": 5}, "aps_pct": {"quality": 3, "value": 3.0}}
+old_affix_save = {
+    "schema_version": 2, "char_id": "affix_v2",
+    "equipped": {"weapon": dict(w, affixes=old_rolls), "helm": None},
+    "bag": [dict(w, instance_id="old_bag", affixes={"atk": {"quality": 0, "value": 3}})],
+}
+with open(storage.save_path("affix_v2"), "w", encoding="utf-8") as f:
+    json.dump(old_affix_save, f)
+migrated = make_player("C01", 1)
+storage.apply(migrated, storage.load("affix_v2"))
+recalc(migrated)
+storage.save(migrated)
+updated_save = storage.load("affix_v2")
+check("旧版背包与穿戴词条原样迁移，不补抽",
+      updated_save["schema_version"] == 3 and migrated["atk"] == 93
+      and updated_save["equipped"]["weapon"]["affixes"] == [
+          {"stat": "atk", "quality": 2, "value": 5}, {"stat": "aps_pct", "quality": 3, "value": 3.0},
+      ]
+      and updated_save["bag"][0]["affixes"] == [{"stat": "atk", "quality": 0, "value": 3}])
+
+upgrade = dict(affix_weapon, quality=2, affixes=affix_weapon["affixes"][:3])
+original_rolls = [dict(roll) for roll in upgrade["affixes"]]
+affix_player.update(gold=10000, materials={gear.MAT_ADVANCE: 3})
+ok = gear.strengthen(affix_player, upgrade)
+upgraded = gear.advance(affix_player, upgrade)
+check("手动强化与进阶不增条、不重掷",
+      ok and upgraded is not None and upgraded["quality"] == 3 and upgraded["plus"] == 6
+      and upgrade["affixes"] == upgraded["affixes"] == original_rolls)
+
+swift = make_player("C01", 1)
+gear.equip(swift, affix_weapon, "weapon")
+swift["passives"]["C01_P03"] = 5
+swift["p03_until"] = 3.0
+affix_battle = Battle(swift, lambda: make_monster("dummy"), Rng(1))
+attacks = [ev for ev in affix_battle.run(1) if ev["kind"] == "attack"]
+check("装备攻速与 P03 乘算，每段战势不变",
+      [(e["t"], e["gain"]) for e in attacks] == [(0.0, 4), (0.722, 4)])
+
+swift["skills"]["C01_A03"] = 1
+affix_battle = Battle(swift, lambda: make_monster("dummy"), Rng(1))
+affix_battle._start_skill(swift, "C01_A03")
+casts = [e["t"] for e in affix_battle.run(0.81) if e["kind"] == "skill"]
+check("装备攻速不缩短技能读条和冷却",
+      casts == [0.8] and isclose(swift["cd"]["C01_A03"], 10.3))
+
+
+class SteadyDamage(Rng):
+    def uniform(self, a, b):
+        return 1.0
+
+    def chance(self, pct):
+        return False
+
+
+def drain_battle(target_hp, missing_hp):
+    p = make_player("C01", 1)
+    p["equipped"]["weapon"] = dict(w, affixes=[
+        {"stat": "lifesteal_pct", "quality": 4, "value": 3.5} for _ in range(3)
+    ])
+    recalc(p)
+    p["atk"] = 100
+    p["hp"] = p["max_hp"] - missing_hp
+    target = make_monster("dummy")
+    target["hp"], target["def"] = target_hp, 0
+    return p, Battle(p, lambda: target, SteadyDamage(1))
+
+
+drain, drain_fight = drain_battle(15, 100)
+drain_fight._do_normal(drain)
+near_full, near_fight = drain_battle(500, 2)
+near_fight._do_normal(near_full)
+check("全能吸血最多 8%，以实际扣血为基准且不溢出",
+      drain["lifesteal_pct"] == 8.0 and last_attack(drain_fight)["lifesteal"] == 1
+      and drain["max_hp"] - drain["hp"] == 99
+      and last_attack(near_fight)["lifesteal"] == 2 and near_full["hp"] == near_full["max_hp"])
+
+multi, multi_fight = drain_battle(500, 100)
+multi["skills"]["C01_A03"] = 1
+multi_fight._resolve_skill(multi, "C01_A03")
+realm, realm_fight = drain_battle(500, 100)
+realm["skills"]["C01_A02"], realm["resource"], realm["realm"] = 1, 100, True
+realm_fight._resolve_skill(realm, "C01_A02")
+check("多段技能合计伤害后吸血，洞明实际追加也计入",
+      multi_fight.monster["hp"] == 365 and multi["max_hp"] - multi["hp"] == 90
+      and realm_fight.monster["hp"] == 300 and realm["max_hp"] - realm["hp"] == 84)
+
+guard = make_player("C01", 1)
+guard["equipped"]["body"] = dict(affix_armor, quality=4, affixes=[
+    {"stat": "dr_pct", "quality": 4, "value": 2.5} for _ in range(5)
+])
+recalc(guard)
+guard["dr_buff"] = {"value": 40, "until": 1.0}
+guard["def"] = 400
+guard_fight = Battle(guard, lambda: dict(make_monster("dummy"), atk=100), SteadyDamage(1))
+guard_fight._monster_act(guard_fight.monster)
+check("同件减伤叠加封顶，再与物防和技能减伤乘算",
+      guard["dr_pct"] == 10 and guard["max_hp"] - guard["hp"] == 27)
+
+
+def mountain_attempt(affixes):
+    starter = make_player("C01", 5)
+    gear.equip(starter, dict(w, value=31, quality=1, affixes=affixes), "weapon")
+    trial = Campaign(starter, Rng(7), stage="1-1").battle
+    trial.on_kill = None  # 对比时不让战中掉落或升级改变起始配置。
+    trial.run(90)
+    return trial.cleared, trial.kills
+
+
+check("1-1 同等级同主属性，首轮通关不依赖词条",
+      mountain_attempt([]) == mountain_attempt([
+          {"stat": "aps_pct", "quality": 1, "value": 1.6},
+          {"stat": "atk", "quality": 0, "value": 3},
+      ]) == (True, 5))
 
 # ---------------------------------------------------------------- 汇总
 print()

@@ -47,6 +47,7 @@ MONSTERS = {
     "shui_wei": {"name": "水帘妖卫", "tier": "ELITE",
                  "hp": 1250, "atk": 24, "def": 13, "mdef": 6, "aps": 1.0},
     "mi_hou_wang": {"name": "猕猴王", "tier": "BOSS",
+                    "pool": "HG_DROP_MACAQUE_PUBLIC",
                     "hp": 3800, "atk": 44, "def": 24, "mdef": 10, "aps": 0.85},
 
     # ---------------- 区域 3 桃林 ----------------
@@ -77,6 +78,7 @@ MONSTERS = {
     "shi_tuo": {"name": "狮驼王", "tier": "MAJOR",
                 "hp": 6800, "atk": 46, "def": 26, "mdef": 12, "aps": 0.9},
     "peng_mo": {"name": "鹏魔王", "tier": "BOSS", "optional": True,
+                "pool": "HG_DROP_PENG_OPTIONAL",
                 "hp": 5200, "atk": 52, "def": 26, "mdef": 14, "aps": 1.0},
 
     # ---------------- 区域 6 东海前缘 ----------------
@@ -89,8 +91,10 @@ MONSTERS = {
     "xuan_wo": {"name": "漩涡妖兵", "tier": "ELITE",
                 "hp": 2400, "atk": 38, "def": 20, "mdef": 10, "aps": 1.0},
     "jiao_mo": {"name": "蛟魔王", "tier": "BOSS",
+                "pool": "HG_DROP_JIAO_PUBLIC",
                 "hp": 6000, "atk": 56, "def": 28, "mdef": 14, "aps": 0.85},
     "sha_mo": {"name": "鲨魔王", "tier": "BOSS",
+               "pool": "HG_DROP_SHARK_PUBLIC",
                "hp": 7200, "atk": 62, "def": 30, "mdef": 12, "aps": 0.9},
 
     # ---------------- 龙宫旧潮（单人本）---------------

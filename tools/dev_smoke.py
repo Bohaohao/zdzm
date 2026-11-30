@@ -110,19 +110,26 @@ cmds = [
     (b"lock 0\r", "lock 空包"),
     (b"unlock 0\r", "unlock 空包"),
     (b"help\r", "help"), (b"h\r", "h 别名"),
+    (b"setting\r", "显示设置"),
     (b"save\r", "save"),
     (b"bogus\r", "未知命令"),
 ]
 for cmd, name in cmds:
     t.clearbuf()
     t.send(cmd)
+    if cmd.rstrip() in (b"gear", b"g", b"bag", b"b", b"skills", b"sk",
+                        b"common", b"cp", b"loadout", b"lo", b"setting"):
+        t.send(b"q", 0.2)
     errs = t.errors()
+    if cmd == b"setting\r" and not all(label in t.text() for label in ("朴素模式", "色彩模式")):
+        errs.append("缺少朴素／色彩选项")
     check("命令 " + name, not errs, "; ".join(errs[:2]))
 t.close()
 
 print()
 print("=== B. 每个菜单的按键交互 ===")
 menus = [
+    ("gear", b"g\r", [b"\x1b[B", b"\x1b[A", b"q"]),
     ("skills", b"sk\r", [b"\x1b[B", b"\x1b[A", b"\r", b"d", b"\r", b"q"]),
     ("loadout", b"lo\r", [b"\x1b[B", b"\x1b[A", b"\r", b"d", b"q"]),
     ("common", b"common\r", [b"\x1b[B", b"\x1b[A", b"\r", b"q"]),
@@ -159,7 +166,7 @@ print("=== D. 命令 → 菜单 → 命令 状态切换 ===")
 t = Term(fresh=True)
 t.send(b"\r")
 t.send(b"\r")
-seq = [(b"g\r", "g"), (b"b\r", "b"), (b"q\r", "q退出"), (b"s\r", "s"),
+seq = [(b"g\r", "g"), (b"q", "装备返回"), (b"b\r", "b"), (b"q\r", "q退出"), (b"s\r", "s"),
        (b"sk\r", "sk"), (b"q\r", "q退出"), (b"common\r", "common"),
        (b"q\r", "q退出"), (b"status\r", "status")]
 for cmd, label in seq:
