@@ -165,16 +165,20 @@ def quality_index(weights, rng):
     return rng.weighted([(i, w) for i, w in enumerate(weights)])
 
 
-def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None):
+def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None, named=None):
     pf = PROFILES[profile_key]
     qi = quality_index(QUALITY_WEIGHTS[pf["tier"]], rng)
     if qi < min_quality:
         qi = min_quality
     slot = rng.choice(list(SLOTS.keys()))
-    sd = SLOTS[slot]
-    name = PREFIX[rng.randint(0, len(PREFIX) - 1)] + (
-        WEAPON_NAME if slot == "weapon" else sd["name"])
+    prefix = PREFIX[rng.randint(0, len(PREFIX) - 1)]
     serial = rng.randint(1, 999999)
+    # 具名装备仍消耗原随机流的同一组抽取，不挪动后续掉落。
+    if named is not None:
+        item_key, name, slot, qi = named
+    else:
+        name = prefix + (WEAPON_NAME if slot == "weapon" else SLOTS[slot]["name"])
+    sd = SLOTS[slot]
     item = {
         "instance_id": "itm_%06d" % serial,
         "name": name,
@@ -186,6 +190,8 @@ def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None):
         "main": sd["main"],
         "value": _base_item_value(sd, level, qi),
     }
+    if named is not None:
+        item["item_key"] = item_key
     count = _AFFIX_COUNT[qi]
     if count:
         means = (_stage_affix_means(stage_key) if stage_key is not None
@@ -195,7 +201,7 @@ def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None):
     return item
 
 
-def roll(state, profile_key, level, rng, *, stage_key=None):
+def roll(state, profile_key, level, rng, *, stage_key=None, fixed_first=None):
     """返回 (settlements, receipts)。
 
     settlement 四字段：quality / rare_eligibility / pity_progress / ownership
@@ -229,7 +235,8 @@ def roll(state, profile_key, level, rng, *, stage_key=None):
     min_q = PITY[pool_key]["min_quality"] if (forced and pool_key) else 0
 
     for i in range(count):
-        item = make_item(profile_key, level, rng, min_q, stage_key=stage_key)
+        item = make_item(profile_key, level, rng, min_q, stage_key=stage_key,
+                         named=fixed_first if i == 0 else None)
         rare_ok = rng.chance(pf["rare"])
         settlements.append({
             "quality": item["quality"],

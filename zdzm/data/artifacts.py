@@ -14,15 +14,38 @@
   定潮玄印「识潮→定界→回澜」 → 资源循环强化（涨得更快、门槛更低）
   熔脉劫核「识势→成线→裂阵」 → 洞明窗口爆发（看准时机打更痛）
 
-名称、获取方式、单槽约束、不可叠加均沿用策划案，未改。
+名称、单槽约束和不可叠加沿用策划案；定潮玄印改由龙王五件合成。
 """
 
+TIDE_SEAL = "ART_HG_TIDE_SEAL"
+TIDE_DUST = "MAT_ARTIFACT_DUST"
+TIDE_CORE = "MAT_HG_SEA_EYE_CORE"
+DRAGON_PIECES = (
+    ("EQ_HG_DRAGON_AZURE", "青龙刀", "weapon"),
+    ("EQ_HG_DRAGON_TIGER", "白虎杖", "weapon"),
+    ("EQ_HG_DRAGON_TORTOISE", "玄武甲", "body"),
+    ("EQ_HG_DRAGON_VERMILION", "朱雀戒", "ring"),
+    ("EQ_HG_DRAGON_KIRIN", "麒麟袍", "body"),
+)
+AFFINITIES = {
+    # 相性：(数值字段, Lv1 基值, 每级增量)
+    "金": ("atk", 4, 2),
+    "木": ("skill_pct", 3, 1),
+    "水": ("resource_pct", 4, 1),
+    "火": ("hp", 60, 20),
+    "土": ("def", 6, 2),
+}
+ELEMENTS = tuple(AFFINITIES)
+MAX_LEVEL = 12
+
+
 ARTIFACTS = {
-    "ART_HG_TIDE_SEAL": {
-        "key": "ART_HG_TIDE_SEAL",
+    TIDE_SEAL: {
+        "key": TIDE_SEAL,
         "name": "定潮玄印",
-        "tier": "low",
-        "source": "龙宫旧潮首通",
+        "tier": "high",
+        "quality": 4,
+        "source": "多宝道人合成（龙宫旧潮五件）",
         "desc": "识潮、定界、回澜。潮起潮落，先看清水往哪边走",
         "effect": {
             "resource_gain_mult": 1.15,     # 生势 +15%
@@ -34,6 +57,7 @@ ARTIFACTS = {
         "key": "ART_HG_FLAME_CORE",
         "name": "熔脉劫核",
         "tier": "low_high",
+        "quality": 2,
         "source": "牛魔旧战场稀有",
         "desc": "识势、成线、裂阵。看准了那道缝，一击就够",
         "effect": {
@@ -70,8 +94,28 @@ def effect_of(p):
     return (a or {}).get("effect") or {}
 
 
+def affinity_bonus(growth):
+    """没有培养记录的旧法宝保留原有效果，直到玩家主动升级。"""
+    if not growth:
+        return None, 0
+    stat, base, step = AFFINITIES[growth["element"]]
+    scaled = (base + step * (growth["level"] - 1)) * growth["growth"]
+    return stat, (scaled + 5) // 10
+
+
+def active_affinity(p):
+    return affinity_bonus(p.get("artifact_growth", {}).get(p.get("artifact")))
+
+
 def resource_gain_mult(p):
-    return effect_of(p).get("resource_gain_mult", 1.0)
+    stat, amount = active_affinity(p)
+    base = effect_of(p).get("resource_gain_mult", 1.0)
+    return base + amount / 100 if stat == "resource_pct" else base
+
+
+def skill_damage_mult(p):
+    stat, amount = active_affinity(p)
+    return 1 + amount / 100 if stat == "skill_pct" else 1.0
 
 
 def realm_threshold_delta(p):

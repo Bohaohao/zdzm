@@ -299,7 +299,8 @@ camp2.on_stage_clear()
 check("push 推进到下一关", camp2.stage == "1-2", "实际 %s" % camp2.stage)
 
 # ---------------------------------------------------------------- 15. 装备
-from zdzm.core import gear, storage
+from zdzm.core import gear, storage, workshop
+from zdzm.data import artifacts as A
 
 pg = make_player("C01", 1)
 base_atk = pg["atk"]
@@ -349,6 +350,35 @@ for _ in range(20):
     gear.strengthen(pg4, item)
 check("强化上限 15", item["plus"] == 15, "plus=%s" % item["plus"])
 check("强化不会降级或归零", item["plus"] == 15)
+
+# 分解收益按部位、物品等级、品质计算。
+salvage_p = make_player()
+quoted = []
+for slot, lv, q in (
+        ("weapon", 1, 0), ("helm", 8, 1), ("body", 5, 2), ("ring", 12, 3),
+        ("bracer", 1, 4), ("belt", 16, 0), ("boots", 20, 1), ("amulet", 4, 2)):
+    part = dict(good, slot=slot, ilvl=lv, quality=q)
+    salvage_p["bag"] = [part]
+    quoted.append(workshop.salvage_quote(salvage_p, part)[1])
+iron, silk = workshop.MAT_IRON, workshop.MAT_SILK
+check("各槽分解按等级和品质给精铁或灵绸，史诗 1 尘、传说 2 尘",
+      quoted == [{iron: 1}, {iron: 3}, {iron: 4}, {iron: 6, A.TIDE_DUST: 1},
+                 {silk: 5, A.TIDE_DUST: 2}, {silk: 4}, {silk: 6}, {silk: 3}])
+
+dragon = dict(good, item_key=A.DRAGON_PIECES[0][0], ilvl=12, quality=3)
+enhanced = dict(dragon, instance_id="salvage_plus", plus=2)
+locked = dict(bad, instance_id="salvage_locked", locked=True)
+salvage_p.update(bag=[enhanced, bad, locked, dragon], equipped={"weapon": good},
+                 gold=100, materials={A.TIDE_DUST: 5})
+workshop.salvage(salvage_p, workshop.salvage_quote(salvage_p))
+check("批量分解跳过锁定和强化，消耗普通装备与龙王原件，不给金币",
+      salvage_p["bag"] == [enhanced, locked] and salvage_p["gold"] == 100
+      and salvage_p["materials"] == {iron: 7, A.TIDE_DUST: 6})
+refused = not any(workshop.salvage_quote(salvage_p, it)[0] for it in (locked, good))
+workshop.salvage(salvage_p, workshop.salvage_quote(salvage_p, enhanced))
+check("可单拆已强化的合成原件，单拆不能消耗已锁或已穿装备",
+      refused and salvage_p["bag"] == [locked] and salvage_p["equipped"] == {"weapon": good}
+      and salvage_p["materials"] == {iron: 13, A.TIDE_DUST: 7})
 
 # 存档往返
 ps = make_player("C01", 5)
@@ -434,13 +464,10 @@ check("传说品质不再进阶",
 # ---------------------------------------------------------------- 18. 副本
 from zdzm.core.progress import auto_learn
 from zdzm.data import instances as I
-from zdzm.data import artifacts as A
 
 check("有龙宫与牛魔两个副本", set(I.INSTANCES) == {"dragon_old", "ox"})
 check("龙宫是单人本", I.get("dragon_old")["type"] == "solo")
 check("牛魔是团队本", I.get("ox")["type"] == "raid")
-check("龙宫首通给法宝",
-      I.get("dragon_old")["first_clear_reward"] == "ART_HG_TIDE_SEAL")
 check("牛魔首通给套装",
       I.get("ox")["first_clear_reward"] == "EQ_HG_SET_GUARD_T1")
 check("副本不参与 push 链",
@@ -497,9 +524,120 @@ camp5.on_death()
 check("隐藏副本死亡重开恢复生命和战势，限时继续走",
       pc["alive"] and starts_fresh(pc) and camp5.instance_left() < left_before)
 camp5.on_instance_clear()
-check("龙宫通关获得法宝", "ART_HG_TIDE_SEAL" in pc.get("artifacts_owned", []))
-check("法宝自动装备", pc.get("artifact") == "ART_HG_TIDE_SEAL")
+check("龙宫首通不发法宝，固定一件具名史诗和两件随机装备",
+      not pc["artifacts_owned"] and pc["artifact"] is None and len(camp5.loot) == 3
+      and camp5.loot[0]["item"]["name"] == "青龙刀"
+      and len(camp5.loot[0]["item"]["affixes"]) == 4
+      and all("item_key" not in s["item"] for s in camp5.loot[1:]))
 check("副本通关后回城", camp5.mode == "town")
+for _ in range(4):
+    camp5.enter_instance("dragon_old")
+    camp5.on_instance_clear()
+saved_dragon = storage.load(pc["char_id"])
+named_loot = [s["item"] for s in camp5.loot if "item_key" in s["item"]]
+check("龙宫五次产齐五种专属，还是三件一轮，灵尘和通关次数一起保存",
+      [it["name"] for it in named_loot] == ["青龙刀", "白虎杖", "玄武甲", "朱雀戒", "麒麟袍"]
+      and all(it["quality"] == 3 and it["ilvl"] == 12 and it["src"] == "龙宫旧潮"
+              for it in named_loot)
+      and len(camp5.loot) == len(camp5.receipts) == 15
+      and saved_dragon["materials"][A.TIDE_DUST] == 25
+      and saved_dragon["instance_counts"]["dragon_old"] == 5)
+plain_rng, fixed_rng = Rng(99), Rng(99)
+plain, _ = drop.roll(pc, "HG_DROP_DRAGON_OLD", 12, plain_rng)
+fixed, _ = drop.roll(pc, "HG_DROP_DRAGON_OLD", 12, fixed_rng,
+                     fixed_first=(*A.DRAGON_PIECES[0], 3))
+check("具名掉落只替换第一件，其他两件与后续随机流不变",
+      fixed[1:] == plain[1:] and fixed_rng.rand() == plain_rng.rand())
+
+for slot, piece in list(pc["equipped"].items()):
+    if piece and piece.get("item_key"):
+        pc["bag"].append(pc["equipped"].pop(slot))
+recalc(pc)
+pc["gold"] = 30000
+piece = named_loot[0]
+piece["locked"] = True
+before = (pc["bag"][:], dict(pc["materials"]), pc["gold"])
+seal_rng = Rng(17)
+blocked_lock = workshop.craft_seal(pc, seal_rng) is None
+piece["locked"] = False
+piece["plus"] = 1
+blocked_plus = workshop.craft_seal(pc, seal_rng) is None
+piece["plus"] = 0
+check("锁定或已强化的原件不参与合成，失败不消耗金币、材料或随机数",
+      blocked_lock and blocked_plus and (pc["bag"], pc["materials"], pc["gold"]) == before
+      and seal_rng.rand() == Rng(17).rand())
+pc["bag"].append(dict(piece, instance_id="spare_locked", locked=True))
+seal = workshop.craft_seal(pc, Rng(17))
+check("五件合成仅消耗各一件原件、对应材料和金币，锁件保留",
+      seal and seal["level"] == 1 and seal["element"] in "金木水火土" and 10 <= seal["growth"] <= 18
+      and pc["gold"] == 28800 and pc["materials"][A.TIDE_DUST] == 17
+      and [it["instance_id"] for it in pc["bag"] if it.get("item_key")] == ["spare_locked"]
+      and pc["artifact"] == A.TIDE_SEAL and pc["artifacts_owned"] == [A.TIDE_SEAL])
+
+promoted = all(workshop.upgrade_artifact(pc, A.TIDE_SEAL) for _ in range(8))
+wallet_before = pc["gold"]
+check("前八级仅扣金币；9 升 10 缺高阶材料不会扣金币或升级",
+      promoted and pc["artifact_growth"][A.TIDE_SEAL]["level"] == 9
+      and workshop.upgrade_artifact(pc, A.TIDE_SEAL) is None and pc["gold"] == wallet_before
+      and pc["materials"][A.TIDE_DUST] == 17)
+refined = workshop.refine_tide_core(pc)
+grown = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
+check("五份灵尘炼为一个定纹，升级消耗定纹且不重抽相性和成长",
+      refined and grown == dict(seal, level=10) and pc["materials"][A.TIDE_DUST] == 12
+      and pc["materials"][A.TIDE_CORE] == 0 and wallet_before - pc["gold"] == 3220
+      and workshop.artifact_upgrade_quote(pc, A.TIDE_SEAL)[1][1][A.TIDE_CORE] == 2)
+storage.save(pc, camp5)
+from_save = make_player("C01", 15)
+storage.apply(from_save, storage.load(pc["char_id"]))
+recalc(from_save)
+check("已培养的法宝往返保持穿戴、成长与生效属性",
+      from_save["artifact_growth"] == {A.TIDE_SEAL: grown}
+      and from_save["artifact"] == A.TIDE_SEAL
+      and A.active_affinity(from_save) == A.active_affinity(pc))
+
+pc["materials"][A.TIDE_CORE] = 5
+at_eleven = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
+at_cap = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
+cap_gold = pc["gold"]
+check("高等级分别消耗 2、3 个定纹，到 Lv12 后不能继续扣费",
+      at_eleven == dict(seal, level=11) and at_cap == dict(seal, level=12)
+      and workshop.upgrade_artifact(pc, A.TIDE_SEAL) is None
+      and pc["materials"][A.TIDE_CORE] == 0 and pc["gold"] == cap_gold)
+
+pc["bag"].extend(dict(piece, instance_id=uid) for uid in ("forge_a", "forge_b"))
+pc["materials"][gear.MAT_ADVANCE] = 4
+gold_before_forge = pc["gold"]
+forged = workshop.craft_dragon_gear(pc, piece["item_key"], Rng(14))
+check("两件同款原件和材料合成可穿戴的传说龙纹装备",
+      forged and forged in pc["bag"] and forged["quality"] == 4 and forged["slot"] == "weapon"
+      and forged["ilvl"] == 16 and len(forged["affixes"]) == 5
+      and set(forged["source_instance_ids"]) == {"forge_a", "forge_b"}
+      and all(it["instance_id"] not in forged["source_instance_ids"] for it in pc["bag"])
+      and pc["materials"][gear.MAT_ADVANCE] == 2 and pc["gold"] == gold_before_forge - 650)
+
+
+def artifact_attacks(element):
+    p, battle = new_battle()
+    p["artifact"] = A.TIDE_SEAL
+    p["artifact_growth"][A.TIDE_SEAL] = {"level": 10, "element": element, "growth": 18}
+    p["resource"] = 55
+    battle._do_normal(p)
+    battle._resolve_skill(p, "C01_A01")
+    return last_attack(battle), next(e for e in battle.events if e["kind"] == "skill")
+
+
+metal, fire, earth = [make_player() for _ in range(3)]
+for p_element, element in zip((metal, fire, earth), "金火土"):
+    p_element["artifact"] = A.TIDE_SEAL
+    p_element["artifact_growth"][A.TIDE_SEAL] = {"level": 3, "element": element, "growth": 15}
+    recalc(p_element)
+wood_normal, wood_skill = artifact_attacks("木")
+water_normal, water_skill = artifact_attacks("水")
+check("五行实际进入面板或战斗：金攻、木技能、水生势、火血、土防",
+      metal["atk"] == 60 and fire["max_hp"] == 770 and earth["def"] == 37
+      and wood_normal["value"] == water_normal["value"] and wood_skill["value"] > water_skill["value"]
+      and water_normal["gain"] > wood_normal["gain"])
+
 
 # 套装加成
 ps1 = make_player("C01", 10)
@@ -751,9 +889,14 @@ dataz = storage.load("regress_char")
 check("副本中存档把 mode 归一化为 town", dataz["mode"] == "town",
       "mode=%s" % dataz.get("mode"))
 
+dataz.pop("artifact_growth", None)   # 模拟 v0.5.0 仅持久化拥有与穿戴的档案
 pz2 = make_player("C01", 1)
 storage.apply(pz2, dataz)
 check("读档恢复法宝", pz2.get("artifact") == "ART_HG_TIDE_SEAL")
+check("旧定潮玄印不用重刷，保持原有战势效果并可直接培养",
+      A.resource_gain_mult(pz2) == 1.15 and A.realm_threshold_delta(pz2) == -5
+      and workshop.artifact_upgrade_quote(pz2, A.TIDE_SEAL) ==
+          ({"level": 2, "element": "水", "growth": 10}, (180, {})))
 check("读档恢复法宝列表", pz2.get("artifacts_owned") == ["ART_HG_TIDE_SEAL"])
 check("读档恢复材料", pz2.get("materials", {}).get(gear.MAT_ADVANCE) == 5)
 check("读档恢复装配", pz2.get("loadout") == ["C01_A01", "C01_A02"])

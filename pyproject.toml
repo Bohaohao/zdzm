@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zdzm"
-version = "0.5.0"
+version = "0.6.0"
 description = "造梦终端 — 破妄法门·花果山篇，终端挂机 RPG"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -110,6 +110,7 @@ cmds = [
     (b"lock 0\r", "lock 空包"),
     (b"unlock 0\r", "unlock 空包"),
     (b"help\r", "help"), (b"h\r", "h 别名"),
+    (b"npc\r", "NPC 列表"),
     (b"setting\r", "显示设置"),
     (b"save\r", "save"),
     (b"bogus\r", "未知命令"),
@@ -118,11 +119,13 @@ for cmd, name in cmds:
     t.clearbuf()
     t.send(cmd)
     if cmd.rstrip() in (b"gear", b"g", b"bag", b"b", b"skills", b"sk",
-                        b"common", b"cp", b"loadout", b"lo", b"setting"):
+                        b"common", b"cp", b"loadout", b"lo", b"setting", b"npc"):
         t.send(b"q", 0.2)
     errs = t.errors()
     if cmd == b"setting\r" and not all(label in t.text() for label in ("朴素模式", "色彩模式")):
         errs.append("缺少朴素／色彩选项")
+    if cmd == b"npc\r" and not all(label in t.text() for label in ("多宝道人", "太上乾坤炉")):
+        errs.append("缺少 NPC 入口")
     check("命令 " + name, not errs, "; ".join(errs[:2]))
 t.close()
 
@@ -133,7 +136,8 @@ menus = [
     ("skills", b"sk\r", [b"\x1b[B", b"\x1b[A", b"\r", b"d", b"\r", b"q"]),
     ("loadout", b"lo\r", [b"\x1b[B", b"\x1b[A", b"\r", b"d", b"q"]),
     ("common", b"common\r", [b"\x1b[B", b"\x1b[A", b"\r", b"q"]),
-    ("bag", b"b\r", [b"\x1b[B", b"\x1b[A", b"l", b"x", b"w", b"1", b"a", b"\x1b[C", b"\x1b[D", b"q"]),
+    ("bag", b"b\r", [b"\x1b[B", b"\x1b[A", b"l", b"x", b"d", b"v", b"w", b"1", b"a",
+                     b"\x1b[C", b"\x1b[D", b"q"]),
 ]
 for name, enter, keys in menus:
     t = Term(fresh=True)

@@ -19,7 +19,7 @@ from zdzm.core.progress import (
     auto_learn, upgrade_skill, set_loadout, can_learn_active, can_learn_passive,
     auto_spend, downgrade, downgrade_reason,
 )
-from zdzm.core import gear, storage
+from zdzm.core import gear, storage, workshop as WSHOP
 from zdzm.data import classes as C
 from zdzm.data import zones as Z
 from zdzm.data import instances as I
@@ -34,7 +34,7 @@ from zdzm.data import artifacts as A
 
 from zdzm.ui import term as _t
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SAVE_HINT = os.path.join("~", ".zdzm")
 
 CL = _t._CMAP
@@ -393,12 +393,12 @@ def show_gear(p):
         if it:
             lines.extend("  " + row for row in _item_affix_lines(it))
     return panel("装备", lines + ["-"] + _gear_summary(p) + [
-        "strengthen <部位>  强化 +1（不碎不降）",
-        "advance <部位>     进阶：品质+1 / ilvl+4",
+        "npc → 太上乾坤炉：强化、升阶、合成装备",
     ], 58)
 
 
-def gear_menu(p):
+def gear_menu(camp):
+    p = camp.p
     if not sys.stdin.isatty():
         print(show_gear(p))
         return
@@ -418,8 +418,8 @@ def gear_menu(p):
         offset = _print_gear_view(labels, idx, [("当前穿戴 · " + slot_name, detail)],
                                   MENU.capacity(3 + len(summary)), offset)
         for text in summary + [
-            "strengthen/advance <部位>  强化/进阶",
-            "↑↓ 选部位   [j/k] 滚动详情   Esc/q 返回",
+            "npc → 太上乾坤炉：强化、升阶与合成",
+            "↑↓ 选择  u 脱下  j/k 滚动详情  Esc/q 返回",
         ]:
             print("  " + clip(text, cols() - 4))
         MENU.settle()
@@ -432,6 +432,19 @@ def gear_menu(p):
             offset = 0
         elif key in ("j", "k"):
             offset += 1 if key == "j" else -1
+        elif key == "u":
+            it = p["equipped"].get(slot)
+            MENU.clear_menu()
+            if not it:
+                print("  该槽未装备")
+            elif len(p["bag"]) >= gear.BAG_MAX:
+                print("  背包已满，无法脱下")
+            else:
+                p["bag"].append(p["equipped"].pop(slot))
+                recalc(p)
+                camp.save_now()
+                print("  已脱下 %s，放入背包" % it["name"])
+                offset = 0
 
 
 def _bonus_text(b):
@@ -519,21 +532,95 @@ def show_skills(p):
     return panel("技能", lines, 58)
 
 
+_AFFINITY_LABELS = {
+    "atk": "攻击", "skill_pct": "技能伤害", "resource_pct": "生势",
+    "hp": "生命", "def": "物防",
+}
+
+
+def _affinity_text(growth):
+    if not growth:
+        return "旧版未定相；首次升级为水相 1.0"
+    stat, amount = A.affinity_bonus(growth)
+    return "%s相 · 成长 %.1f · %s +%d%s" % (
+        growth["element"], growth["growth"] / 10, _AFFINITY_LABELS[stat], amount,
+        "%" if stat.endswith("_pct") else "")
+
+
+def _cost_lines(p, cost):
+    gold, materials = cost
+    return [f"金币：需 {gold}，持有 {p['gold']}"] + [
+        f"{WSHOP.MATERIAL_NAMES[k]}：需 {count}，持有 {p['materials'].get(k, 0)}"
+        for k, count in materials.items()
+    ]
+
+
+def _artifact_details(p, key):
+    art = A.artifact(key)
+    growth = p["artifact_growth"].get(key)
+    level = growth["level"] if growth else 1
+    quality = art["quality"]
+    rank = c(gear.QUALITY_NAMES[quality], _ITEM_QUALITY_COLORS[quality])
+    lines = [art["name"], f"品阶：{rank}   法宝 Lv{level}/{A.MAX_LEVEL}",
+             _affinity_text(growth), "固有效果：" + _effect_text(art)]
+    lines.append(art["desc"])
+    if quote := WSHOP.artifact_upgrade_quote(p, key):
+        lines.append(f"升至 Lv{level + 1}：")
+        lines.extend(_cost_lines(p, quote[1]))
+    else:
+        lines.append("已到等级上限")
+    return lines
+
+
 def show_artifact(p):
-    owned = p.get("artifacts_owned") or []
+    owned = p["artifacts_owned"]
     if not owned:
-        return panel("法宝", [c("还没有法宝。首通龙宫旧潮可获得定潮玄印", "gray")])
-    cur = p.get("artifact")
+        return panel("法宝", ["还没有法宝。龙宫旧潮掉落五件史诗原件。",
+                              "npc → 多宝道人：合成传说法宝定潮玄印。"], 58)
     lines = []
-    for i, k in enumerate(owned):
-        a = A.artifact(k)
-        mark = c("●", "green") if k == cur else c("○", "gray")
-        lines.append("[%d] %s %s" % (i, mark, c(a["name"], "bold" if k == cur else None)))
-        lines.append("    %s" % c(_effect_text(a), "green"))
-        lines.append("    %s" % c(a.get("desc", ""), "gray"))
-    lines.append("-")
-    lines.append(c("artifact <编号> 切换；同一时间只生效 1 件", "gray"))
+    for i, key in enumerate(owned):
+        if lines:
+            lines.append("-")
+        detail = _artifact_details(p, key)
+        mark = "已穿戴" if key == p.get("artifact") else "未穿戴"
+        lines.extend([f"[{i}] {detail[0]} · {mark}", *detail[1:]])
+    lines.append("artifact <编号> 切换；npc 升级法宝")
     return panel("法宝", lines, 58)
+
+
+def artifact_menu(camp):
+    p = camp.p
+    owned = p["artifacts_owned"]
+    if not owned or not sys.stdin.isatty():
+        print(show_artifact(p))
+        return
+    idx = owned.index(p["artifact"]) if p["artifact"] in owned else 0
+    while True:
+        key = owned[idx]
+        labels = [("● " if k == p["artifact"] else "○ ") + A.artifact(k)["name"] for k in owned]
+        MENU.begin()
+        print("  " + c(_t.sym("◆") + " 法宝", "cyan"))
+        _print_detail_list(labels, idx, "法宝详情", _artifact_details(p, key), MENU.capacity(2))
+        print("  " + clip("↑↓ 选择  回车穿戴  u 升级  Esc/q 返回", cols() - 4))
+        MENU.settle()
+        pressed = MENU._read_key()
+        if pressed in ("back", "quit"):
+            MENU.clear_menu()
+            return
+        if pressed in ("up", "down"):
+            idx = (idx + (1 if pressed == "down" else -1)) % len(owned)
+        elif pressed == "enter":
+            _equip_artifact(camp, key)
+        elif pressed == "u":
+            MENU.clear_menu()
+            _upgrade_artifact(camp, key)
+
+
+def _equip_artifact(camp, key):
+    if camp.p["artifact"] != key:
+        camp.p["artifact"] = key
+        recalc(camp.p)
+        camp.save_now()
 
 
 def show_titles(p):
@@ -550,11 +637,11 @@ HELP_GROUPS = [
     ("查看", [
         ("status / s", "角色面板、战力、进度"),
         ("gear / g", "↑↓ 看属性、词条、套装和材料"),
-        ("bag / b", "↑↓ 看词条；编号 0 起同 equip"),
+        ("bag / b", "↑↓ 对照装备，d 分解／v 批量分解"),
         ("skills / sk", "↑↓ 看技能效果，回车 +1，d 降级"),
         ("loadout", "技能装配（5 个主动槽）"),
         ("collect / c", "9 项收集进度"),
-        ("artifact / art", "法宝列表、效果与切换"),
+        ("artifact / art", "法宝详情、穿戴与 u 快捷升级"),
         ("titles", "已获得称号"),
     ]),
     ("战斗", [
@@ -567,14 +654,7 @@ HELP_GROUPS = [
         ("learn A06 [等级]", "学单个技能，可连续升到目标等级"),
         ("learn all|auto", "全学 / 一键推荐"),
         ("common", "通用被动，金币升级"),
-    ]),
-    ("物品", [
-        ("equip N", "穿上第 N 件（与背包编号一致）"),
-        ("sell N|q0-q4|all", "卖单件 / 按品质 / 全卖（会确认）"),
-        ("lock N | unlock N", "锁定 / 解锁"),
-        ("wearbest", "只换能提升战力的装备"),
-        ("strengthen 武器", "强化 +1，不碎不降；只花金币"),
-        ("advance 武器", f"品质 +1 / ilvl +4；金币和 {gear.ADVANCE_MATERIALS} 材料"),
+        ("npc", "多宝道人／太上乾坤炉"),
     ]),
     ("系统", [
         ("setting", "切换朴素／色彩模式"),
@@ -593,7 +673,7 @@ def help_lines():
         out.append("## " + title)
         for cmd, desc in items:
             out.append(cmd + " " * max(1, col - vw(cmd)) + desc)
-    out.extend(["-", "强化、进阶确认后才扣费；升级不会自动强化或进阶。"])
+    out.extend(["-", "强化、升阶、合成与法宝升级均确认后才扣费。"])
     out.append("## 启动参数")
     out.append("--new  强制新建   --no-color  关闭颜色")
     out.append("--speed 4  战斗倍速（默认 1）")
@@ -938,22 +1018,63 @@ def _confirm_sell_all(p, sold, where):
         where, len(sold), " ".join(parts), g))
 
 
-def bag_menu(p):
+def _bag_salvage(camp, item=None):
+    quote = WSHOP.salvage_quote(camp.p, item)
+    items, gains = quote
+    if not items:
+        return "已锁定，先按 l 解锁" if item is not None else "没有可批量分解的装备"
+    gain = "  ".join(f"{WSHOP.MATERIAL_NAMES[k]} +{n}" for k, n in gains.items())
+    if item is None:
+        title = "批量分解"
+        lines = [f"将分解背包 {len(items)} 件（跳过锁定与已强化）",
+                 "法宝合成原件也会被分解；要保留的请先锁定。"]
+    else:
+        title = "分解选中装备"
+        lines = [_item_name(item), "%s  ·  物品等级 %d  ·  强化 +%d" % (
+            gear.QUALITY_NAMES[item["quality"]], item["ilvl"], item.get("plus", 0))]
+    MENU.clear_menu()
+    print(panel(title, [*lines, "产出：" + gain], 58))
+    if not confirm("确认分解？不可撤销。"):
+        return "已取消"
+    WSHOP.salvage(camp.p, quote)
+    camp.save_now()
+    return f"已分解 {len(items)} 件：{gain}"
+
+
+def bag_menu(camp):
     """背包：分页列表 + 底部按钮区。编号与命令行完全一致（0 起）。"""
+    p = camp.p
     if not sys.stdin.isatty():
         print(show_bag(p))
         return
-    return _bag_loop(p)
+    _bag_loop(camp)
 
 
-def _bag_loop(p):
+def _bag_loop(camp):
+    p = camp.p
     idx = 0
     page = 0
     offset = 0
     toast = ""
     seen = p.get("bag_seen") or 0        # 上次看背包的时刻，"新"= 之后捡的
     while True:
-        height = MENU.capacity(6)   # 标题、操作提示与确认行不占列表空间
+        width = cols()
+        if width >= 76:
+            footer = [
+                "─" * max(0, width - 6),
+                "[↑↓]选择  [⏎]穿上  [l]锁定  [x]卖出  [←→]翻页  [q]返回",
+                "[1]普通 [2]精良 [3]稀有 [4]史诗 [5]传说 [a]全卖 [w]换装 [j/k]详情",
+            ]
+        else:
+            footer = [
+                "[↑↓]选 [⏎]穿 [l]锁 [x]卖 [←→]页 [q]退",
+                "[1-5]按品质卖 [a]全卖 [w]换装 [j/k]详情",
+            ]
+        wallet = p["materials"]
+        balance = "  ".join(f"{WSHOP.MATERIAL_NAMES[k]} {wallet.get(k, 0)}"
+                            for k in (WSHOP.MAT_IRON, WSHOP.MAT_SILK, A.TIDE_DUST))
+        footer.append("[d]分解 [v]批量分解  " + balance)
+        height = MENU.capacity(len(footer) + 3)   # 标题、反馈、确认各一行
         page_size = min(gear.BAG_PAGE, _gear_list_limit(height))
         MENU.begin()
         bag = gear.sorted_bag(p)
@@ -992,13 +1113,8 @@ def _bag_loop(p):
         offset = _print_gear_view(labels or ["（空）"], idx - start if page_rows else -1,
                                   sections, height, offset)
 
-        if cols() >= 76:
-            print(c("  " + "─" * max(0, cols() - 6), "gray"))
-            print(c("  [↑↓]选择  [⏎]穿上  [l]锁定  [x]卖出  [←→]翻页  [q]返回", "gray"))
-            print(c("  [1]普通 [2]精良 [3]稀有 [4]史诗 [5]传说 [a]全卖 [w]换装 [j/k]详情", "gray"))
-        else:
-            print(c("  [↑↓]选 [⏎]穿 [l]锁 [x]卖 [←→]页 [q]退", "gray"))
-            print(c("  [1-5]按品质卖 [a]全卖 [w]换装 [j/k]详情", "gray"))
+        for line in footer:
+            print(c("  " + clip(line, width - 4), "gray"))
         print(c("  " + clip(toast, max(10, cols() - 6)), "green") if toast else "")
         MENU.settle()
         toast = ""
@@ -1068,6 +1184,10 @@ def _bag_loop(p):
                 p["bag"].remove(x)
             p["gold"] = p.get("gold", 0) + g
             toast = "全部卖出 %d 件 +%d 金币" % (len(sold), g)
+        elif key == "d":
+            toast = _bag_salvage(camp, it) if page_rows else "背包是空的"
+        elif key == "v":
+            toast = _bag_salvage(camp)
         elif key == "w":
             moved = gear.equip_best(p)
             if moved:
@@ -1272,8 +1392,6 @@ class BattleLogger:
                 "用时 %s，超过限时 %s" % (_mmss(kw["time"]), _mmss(kw["limit"])),
                 "进度已清空，重新 enter 再来",
             ], 52))
-        elif kind == "artifact_gain":
-            print("%s %s 获得法宝 %s" % (t, c("✦", "gold"), kw["name"]))
         elif kind == "set_gain":
             print("%s %s 获得套装 %s" % (t, c("✦", "gold"), kw["name"]))
         elif kind == "collect":
@@ -1307,21 +1425,18 @@ class BattleLogger:
             lines.append("掉落 %d 件" % len(loot))
             for s in loot[:6]:
                 it = s["item"]
-                better = c(" ↑更好", "green") if s.get("equipped") else ""
-                lines.append("  [%s] %s%s" % (
-                    gear.QUALITY_NAMES[it["quality"]], item_line(it), better))
+                equipped = c(" 已穿戴", "green") if s.get("equipped") else ""
+                lines.append("  " + item_line(it) + equipped)
             if len(loot) > 6:
                 lines.append(c("  …… 还有 %d 件" % (len(loot) - 6), "gray"))
+        if materials := kw.get("materials"):
+            lines.append("-")
+            lines.extend(f"{WSHOP.MATERIAL_NAMES[k]} +{n}" for k, n in materials.items())
+            lines.append("龙宫五件可找 npc → 多宝道人合成法宝")
         if kw.get("first") and kw.get("reward"):
-            rk = kw["reward"]
-            if rk.startswith("ART_"):
-                nm = (A.artifact(rk) or {}).get("name", rk)
-                lines.append("-")
-                lines.append("首通奖励：%s（已装备）" % c(nm, "gold"))
-            elif rk.startswith("EQ_HG_SET"):
-                sd = A.set_def(rk) or {}
-                lines.append("-")
-                lines.append("首通奖励：%s 套装 4 件（已装备）" % c(sd.get("name", rk), "gold"))
+            sd = A.set_def(kw["reward"])
+            lines.append("-")
+            lines.append("首通奖励：%s 套装 4 件（已装备）" % c(sd["name"], "gold"))
         print()
         print(panel("副本结算", lines, 58))
 
@@ -1576,12 +1691,9 @@ def do_strengthen(p, arg):
         print(c("  %s 已经 +%d，到顶了" % (it["name"], gear.STRENGTHEN_MAX), "gold"))
         return False
     cost = gear.strengthen_cost(it)
-    if p.get("gold", 0) < cost:
-        print(c("  金币不足：需要 %d，现有 %d" % (cost, p.get("gold", 0)), "red"))
-        return False
-    if not confirm("强化 %s +%d → +%d，花 %d 金？（不碎不降）" % (
-            it["name"], it.get("plus", 0), it.get("plus", 0) + 1, cost)):
-        print(c("  已取消", "gray"))
+    if not _workshop_confirm(p, "强化装备", [
+            it["name"], "强化 +%d → +%d（不碎不降）" % (it.get("plus", 0), it.get("plus", 0) + 1),
+    ], (cost, {})):
         return False
     gear.strengthen(p, it)
     recalc(p)
@@ -1601,19 +1713,14 @@ def do_advance(p, arg):
     if it["quality"] >= 4:
         print(c("  传说品质已到顶，不能再进阶", "gold"))
         return False
-    mats = p.get("materials", {}).get(gear.MAT_ADVANCE, 0)
     cost = gear.advance_cost(it)
-    if mats < gear.ADVANCE_MATERIALS:
-        print(c("  材料不足：需要 %d，现有 %d" % (gear.ADVANCE_MATERIALS, mats), "red"))
-        return False
-    if p.get("gold", 0) < cost:
-        print(c("  金币不足：需要 %d，现有 %d" % (cost, p.get("gold", 0)), "red"))
-        return False
-    if not confirm("进阶 %s：%s → %s，ilvl %d → %d，花 %d 金 + %d 材料？" % (
-            it["name"], gear.QUALITY_NAMES[it["quality"]],
-            gear.QUALITY_NAMES[min(4, it["quality"] + 1)],
-            it["ilvl"], it["ilvl"] + 4, cost, gear.ADVANCE_MATERIALS)):
-        print(c("  已取消", "gray"))
+    if not _workshop_confirm(p, "升阶装备", [
+            it["name"],
+            "%s → %s  ilvl %d → %d" % (
+                gear.QUALITY_NAMES[it["quality"]], gear.QUALITY_NAMES[it["quality"] + 1],
+                it["ilvl"], it["ilvl"] + 4),
+            "保留强化和原有词条",
+    ], (cost, {gear.MAT_ADVANCE: gear.ADVANCE_MATERIALS})):
         return False
     new = gear.advance(p, it)
     if not new:
@@ -1624,6 +1731,145 @@ def do_advance(p, arg):
     print(c("  %s → %s  ilvl %d  战力 %d" % (
         it["name"], gear.QUALITY_NAMES[new["quality"]], new["ilvl"], pw(p)), "green"))
     return True
+
+
+# ---------------------------------------------------------------- 城镇 NPC
+def _workshop_confirm(p, title, details, cost, *, ready=True):
+    print(panel(title, [*details, "-", *_cost_lines(p, cost)], 58))
+    if not ready or not WSHOP.can_pay(p, cost):
+        print(c("  条件未满足；未扣除任何资源", "red"))
+        return False
+    if not confirm("确认扣除所列费用与耗材？"):
+        print(c("  已取消", "gray"))
+        return False
+    return True
+
+
+def _craft_seal(camp):
+    p = camp.p
+    if A.TIDE_SEAL in p["artifacts_owned"]:
+        print("  已拥有定潮玄印，无须重复合成")
+        return
+    pieces = WSHOP.dragon_inputs(p)
+    lines = ["传说定潮玄印 Lv1；随机五行相性和成长 1.0–1.8"]
+    for key, name, _ in A.DRAGON_PIECES:
+        stack = pieces.get(key)
+        lines.append(f"{name}：消耗评分 {gear.score(stack[0]):g} 的原件" if stack
+                     else f"{name}：缺少原件")
+    lines.append("原件来自龙宫旧潮；仅消耗背包未锁、未强化原件")
+    if not _workshop_confirm(p, "合成法宝", lines, WSHOP.SEAL_COST,
+                             ready=len(pieces) == len(A.DRAGON_PIECES)):
+        return
+    growth = WSHOP.craft_seal(p, camp.rng)
+    if growth:
+        camp.check_collect()
+        camp.save_now()
+        print(c("  合成定潮玄印：", "gold") + _affinity_text(growth))
+
+
+def _upgrade_artifact(camp, key):
+    p = camp.p
+    quote = WSHOP.artifact_upgrade_quote(p, key)
+    if not quote:
+        print("  法宝未获得或已到等级上限")
+        return
+    next_growth, cost = quote
+    level = next_growth["level"]
+    if not _workshop_confirm(p, "升级法宝", [
+            f"{A.artifact(key)['name']}  Lv{level - 1} → Lv{level}",
+            "升级后：" + _affinity_text(next_growth),
+    ], cost):
+        return
+    if WSHOP.upgrade_artifact(p, key):
+        camp.save_now()
+        print(c(f"  {A.artifact(key)['name']} 已升至 Lv{level}", "green"))
+
+
+def _artifact_workshop(camp):
+    while (action := menu("多宝道人 · 法宝", [
+            ("合成法宝", "craft", "定潮玄印"),
+            ("升级法宝", "upgrade", "提升等级和相性属性"),
+    ])) not in (None, "back"):
+        if action == "craft":
+            _craft_seal(camp)
+        elif camp.p["artifacts_owned"]:
+            key = menu("升级法宝", [(A.artifact(k)["name"], k, "")
+                                      for k in camp.p["artifacts_owned"]])
+            if key not in (None, "back"):
+                _upgrade_artifact(camp, key)
+        else:
+            print("  尚无法宝；先合成定潮玄印")
+
+
+def _craft_dragon_gear(camp):
+    p = camp.p
+    pieces = WSHOP.dragon_inputs(p)
+    key = menu("合成装备", [
+        (f"龙纹·{name}", key, f"史诗原件 {len(pieces.get(key, ()))}/2")
+        for key, name, _ in A.DRAGON_PIECES
+    ])
+    if key in (None, "back"):
+        return
+    name = next(name for k, name, _ in A.DRAGON_PIECES if k == key)
+    stack = pieces.get(key, ())
+    if not _workshop_confirm(p, "合成装备", [
+            f"消耗 {name} ×2 → 传说 龙纹·{name}",
+            *[f"消耗原件：{it['name']}（评分 {gear.score(it):g}）" for it in stack[:2]],
+            "仅消耗背包未锁、未强化原件；新装备重新抽词条",
+    ], WSHOP.GEAR_COST, ready=len(stack) >= 2):
+        return
+    if result := WSHOP.craft_dragon_gear(p, key, camp.rng):
+        result["got"] = time.time()
+        camp.save_now()
+        print(c("  合成 %s（传说），已放入背包" % result["name"], "green"))
+
+
+def _furnace_equipment(camp):
+    p = camp.p
+    while (action := menu("乾坤炉 · 装备", [
+            ("强化", "strengthen", "已穿装备 +1，不碎不降"),
+            ("升阶", "advance", "已穿装备提升品质，保留词条"),
+            ("合成装备", "craft", "两件同款龙宫史诗炼为传说"),
+    ])) not in (None, "back"):
+        if action == "craft":
+            _craft_dragon_gear(camp)
+            continue
+        options = [(gear.SLOT_NAMES[s], s, clip(p["equipped"][s]["name"], cols() // 2))
+                   for s in gear.SLOT_ORDER if p["equipped"].get(s)]
+        if not options:
+            print("  没有穿戴装备")
+            continue
+        slot = menu("选择要强化的装备" if action == "strengthen" else "选择要升阶的装备", options)
+        if slot in (None, "back"):
+            continue
+        apply = do_strengthen if action == "strengthen" else do_advance
+        if apply(p, slot):
+            camp.save_now()
+
+
+def _furnace_menu(camp):
+    while (kind := menu("太上乾坤炉", [("装备", "gear", "强化、升阶、合成"),
+                                       ("材料", "material", "低阶材料合为高阶")])) not in (None, "back"):
+        if kind == "gear":
+            _furnace_equipment(camp)
+            continue
+        recipe = menu("乾坤炉 · 材料", [
+            ("合成海眼定纹", A.TIDE_CORE, "以法宝灵尘炼成高阶材料"),
+        ])
+        if recipe == A.TIDE_CORE and _workshop_confirm(camp.p, "合成材料", [
+                "产出 海眼定纹 ×1（法宝 Lv10 起的升级材料）",
+        ], WSHOP.CORE_COST) and WSHOP.refine_tide_core(camp.p):
+            camp.save_now()
+            print(c("  已合成 海眼定纹 ×1", "green"))
+
+
+def npc_menu(camp):
+    while (who := menu("NPC 列表", [("多宝道人", "artifact", "法宝合成和升级"),
+                                     ("太上乾坤炉", "furnace", "装备和材料")])) not in (None, "back"):
+        if who == "artifact":
+            _artifact_workshop(camp)
+        else:
+            _furnace_menu(camp)
 
 
 # ---------------------------------------------------------------- 主流程
@@ -1989,17 +2235,21 @@ def main():
             print(panel("收集 · 花果山", lines, 62))
             continue
 
+        if cmd == "npc":
+            npc_menu(camp)
+            continue
+
         if cmd in ("artifact", "art"):
-            print(show_artifact(p))
             if arg and arg[0].isdigit():
-                owned = p.get("artifacts_owned") or []
+                owned = p["artifacts_owned"]
                 i = int(arg[0])
                 if 0 <= i < len(owned):
-                    p["artifact"] = owned[i]
-                    recalc(p)
+                    _equip_artifact(camp, owned[i])
                     print(c("  已切换到 %s" % A.artifact(owned[i])["name"], "green"))
                 else:
-                    print(c("  没有这个编号（0-%d）" % (len(owned) - 1), "red"))
+                    print(c("  没有这个法宝编号", "red"))
+            else:
+                artifact_menu(camp)
             continue
 
         if cmd in ("titles", "title"):
@@ -2011,7 +2261,7 @@ def main():
             continue
 
         if cmd in ("gear", "g"):
-            gear_menu(p)
+            gear_menu(camp)
             continue
 
         if cmd in ("common", "cp", "gp"):
@@ -2020,7 +2270,7 @@ def main():
             continue
 
         if cmd in ("bag", "b"):
-            bag_menu(p)
+            bag_menu(camp)
             camp.save_now()
             continue
 

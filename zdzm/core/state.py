@@ -65,6 +65,7 @@ def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
         # 法宝与进度
         "artifact": None,
         "artifacts_owned": [],
+        "artifact_growth": {},         # {法宝键: 等级、相性、成长率}
         "materials": {},
         "common": {},                   # 通用被动 {key: level}
         "unlocked": [],
@@ -108,22 +109,17 @@ def recalc(a):
                 if stat in stats:
                     stats[stat] += roll["value"]
 
+    from zdzm.data import artifacts as A
+    stat, bonus = A.active_affinity(a)
+    if stat in ("atk", "def", "hp"):
+        stats[stat] += bonus
     hp, atk, df, crit = stats["hp"], stats["atk"], stats["def"], stats["crit"]
 
     # 套装加成
-    from zdzm.data import artifacts as A
     sd, sh, sa = A.set_bonus(a)
     df += sd
     hp += sh
     atk += sa
-
-    # 法宝被动
-    art = A.artifact(a.get("artifact"))
-    if art:
-        pa = art.get("passive") or {}
-        atk += pa.get("atk", 0)
-        hp += pa.get("hp", 0)
-        df += pa.get("def", 0)
 
     # 通用被动（百分比，最后乘）——所有职业共享的面板属性
     from zdzm.data import common_passives as CP

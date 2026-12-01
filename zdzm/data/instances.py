@@ -9,6 +9,9 @@
 副本不参与 push 主线链，必须手动进入（DESIGN.md §6.3 边界）。
 """
 
+from zdzm.data.artifacts import DRAGON_PIECES, TIDE_DUST
+
+
 INSTANCES = {
     "dragon_old": {
         "key": "dragon_old",
@@ -17,7 +20,8 @@ INSTANCES = {
         "level": 12,
         "time_limit": 720,
         "pool": "HG_DROP_DRAGON_OLD",
-        "first_clear_reward": "ART_HG_TIDE_SEAL",
+        "equipment_cycle": DRAGON_PIECES,
+        "clear_materials": {TIDE_DUST: 5},
         "stages": [
             {"name": "门将", "waves": [["gui_cheng_xiang"]]},
             {"name": "海眼阶梯", "waves": [["yu_yao", "gui_jia"], ["yu_yao", "gui_jia"]]},

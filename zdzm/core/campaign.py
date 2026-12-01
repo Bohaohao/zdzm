@@ -191,7 +191,7 @@ class Campaign:
         self.new_battle()
 
     # ---------------------------------------------------------------- 回调
-    def _check_collect(self):
+    def check_collect(self):
         got = COL.check(self.p)
         for c in got:
             self.say("collect", name=c["name"], reward=c["reward"])
@@ -214,7 +214,7 @@ class Campaign:
         if tier == "BOSS":
             bk = self.p.setdefault("boss_kills", {})
             bk[mon["key"]] = bk.get(mon["key"], 0) + 1
-        self._check_collect()
+        self.check_collect()
 
         gold = self.rng.randint(*mon.get("gold", (0, 0)))
         self.p["gold"] = self.p.get("gold", 0) + gold
@@ -258,19 +258,21 @@ class Campaign:
         except Exception:
             pass
 
-    def put_bag(self, item):
+    def put_bag(self, item, *, persist=True):
         """背包上限 100 格；满了自动把新拾取的卖掉。"""
         p = self.p
         if len(p["bag"]) < gear.BAG_MAX:
             # 不 round：round 可能把时间推到当前时刻之后，导致"看完仍是新"
             item["got"] = time.time()             # 背包面板据此标「新」
             p["bag"].append(item)
-            self.save_now()
+            if persist:
+                self.save_now()
             return
         g = gear.sell_price(item)
         p["gold"] = p.get("gold", 0) + g
         self.say("bag_full", name=item["name"], gold=g)
-        self.save_now()
+        if persist:
+            self.save_now()
 
     def gain_xp(self, xp):
         before_level = self.p["level"]
@@ -306,7 +308,7 @@ class Campaign:
             return
         self._mark_cleared(self.stage)
         self.death_streak = 0          # 只有通关才重置连败
-        self._check_collect()
+        self.check_collect()
 
         if self.mode in ("region", "region_loop"):
             self.region_idx += 1
@@ -365,35 +367,42 @@ class Campaign:
             return
 
         elapsed = max(0.0, self.battle.tl.now - self.instance_t0)
+        ic = self.p.setdefault("instance_counts", {})
+        runs = ic.get(key, 0)
+        cycle = inst.get("equipment_cycle")
+        named = (*cycle[runs % len(cycle)], 3) if cycle else None
         settlements, receipts = drop.roll(
-            self.p, inst["pool"], inst["level"], self.rng)
+            self.p, inst["pool"], inst["level"], self.rng, fixed_first=named)
         for s2 in settlements:
             it = s2["item"]
             it["src"] = inst["name"]
             ok, old = gear.try_equip(self.p, it)
             if ok:
                 if old:
-                    self.put_bag(old)
+                    self.put_bag(old, persist=False)
                 s2["equipped"] = True
             else:
-                self.put_bag(it)
+                self.put_bag(it, persist=False)
         self.receipts.extend(receipts)
         self.loot.extend(settlements)
-        ic = self.p.setdefault("instance_counts", {})
-        ic[key] = ic.get(key, 0) + 1
+        ic[key] = runs + 1
+        materials = inst.get("clear_materials", {})
+        wallet = self.p["materials"]
+        for mat, amount in materials.items():
+            wallet[mat] = wallet.get(mat, 0) + amount
         first = key not in self.p.get("instance_clears", [])
         if first:
             self.p.setdefault("instance_clears", []).append(key)
             self.grant_first_clear(inst)
-        self._check_collect()
+        self.check_collect()
         self.say("instance_clear", name=inst["name"], first=first,
                  reward=inst.get("first_clear_reward"),
                  time=elapsed, limit=self.instance_limit,
-                 loot=settlements, key=key)
+                 loot=settlements, materials=materials, key=key)
         self.mode = "town"          # 出副本，等玩家决定下一步
         self.instance = None
         self.t = self.battle.tl.now + 2.0
-        self.save_now()             # 首通奖励 / 法宝 / 套装，出了副本就得在存档里
+        self.save_now()             # 装备、材料和通关次数同次落盘。
 
     def on_instance_fail(self, reason="timeout"):
         inst = I.get(self.instance) if self.instance else None
@@ -410,18 +419,7 @@ class Campaign:
     def grant_first_clear(self, inst):
         reward = inst.get("first_clear_reward")
         p = self.p
-        if not reward:
-            return
-        if reward.startswith("ART_"):
-            p.setdefault("artifacts_owned", [])
-            if reward not in p["artifacts_owned"]:
-                p["artifacts_owned"].append(reward)
-            p["artifact"] = reward
-            S.recalc(p)
-            if p["hp"] > p["max_hp"]:
-                p["hp"] = p["max_hp"]
-            self.say("artifact_gain", key=reward, name=A.artifact(reward)["name"])
-        elif reward.startswith("EQ_HG_SET"):
+        if reward:
             sd = A.set_def(reward)
             slots = sd["pieces"]
             for slot in slots:
@@ -437,7 +435,7 @@ class Campaign:
                 }
                 old = gear.equip(p, it, slot)
                 if old:
-                    self.put_bag(old)
+                    self.put_bag(old, persist=False)
             S.recalc(p)
             self.say("set_gain", key=reward, name=sd["name"])
 

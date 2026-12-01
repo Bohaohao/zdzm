@@ -22,7 +22,7 @@ PERSIST = [
     "skills", "passives", "loadout", "loadout_locked", "skill_points",
     "common",                                # 通用被动等级
     "equipped", "bag", "bag_seen", "pity", "materials",
-    "artifact", "artifacts_owned",
+    "artifact", "artifacts_owned", "artifact_growth",
     "chapter_unlocks", "route_completion",
     "cleared", "region_clears", "instance_clears", "instance_counts",
     "kill_region", "boss_kills",
@@ -34,7 +34,7 @@ PERSIST = [
 DEFAULTS = {
     "skills": {}, "passives": {}, "loadout": [], "loadout_locked": False,
     "common": {}, "equipped": {}, "bag": [], "pity": {}, "materials": {},
-    "artifacts_owned": [], "cleared": [], "region_clears": {},
+    "artifacts_owned": [], "artifact_growth": {}, "cleared": [], "region_clears": {},
     "instance_clears": [], "instance_counts": {}, "kill_region": {},
     "boss_kills": {}, "collect": {}, "collect_done": [], "titles": [],
 }

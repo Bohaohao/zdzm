@@ -105,15 +105,15 @@ class VTerm:
 def check_help(t, size):
     output = t.send(b"help\r", 0.35).decode("utf-8", "replace").splitlines()
     screen = t.rows()
-    check(size + "帮助列出显示设置、详情操作与手动扣费",
+    check(size + "帮助改从 NPC 找物品操作、保留设置和详情入口",
           any("gear / g" in r and "词条、套装和材料" in r for r in output)
-          and any("bag / b" in r and "看词条" in r and "编号 0 起同 equip" in r for r in output)
+          and any("bag / b" in r and "对照装备，d 分解／v 批量分解" in r for r in output)
           and any("skills / sk" in r and "d 降级" in r for r in output)
-          and any("wearbest" in r and "只换能提升战力的装备" in r for r in output)
+          and any("npc" in r and "多宝道人／太上乾坤炉" in r for r in output)
+          and any("artifact / art" in r and "u 快捷升级" in r for r in output)
+          and not any("物品" in r or "wearbest" in r or "advance 武器" in r for r in output)
           and any("setting" in r and "切换朴素／色彩模式" in r for r in output)
-          and any("strengthen 武器" in r and "只花金币" in r for r in screen)
-          and any("advance 武器" in r and "金币和 3 材料" in r for r in screen)
-          and any("确认后才扣费" in r and "升级不会自动强化或进阶" in r for r in screen))
+          and any("强化、升阶、合成与法宝升级均确认后才扣费" in r for r in screen))
 
 
 # 准备一个存档
@@ -464,7 +464,6 @@ for width, height in ((100, 30), (60, 26)):
           and not any("╭─ 选中装备" in r or "╭─ 当前穿戴" in r or "技能详情" in r for r in screen),
           overflow[:1])
 
-    check_help(t, size)
     t.send(b"setting\r", 0.3)
     t.send(b"1", 0.3)
     plain_bag = t.send(b"b\r", 0.4)
@@ -490,6 +489,140 @@ for width, height in ((100, 30), (60, 26)):
     check(size + "重启保留朴素设置，切回色彩立即恢复品质色",
           persisted and t.fg_at("已穿长兵", after="│ ") == legendary_fg)
     t.send(b"q", 0.25)
+    t.close()
+
+print("=== 屏幕级：NPC、法宝合成与乾坤炉 ===")
+from zdzm.core import drop, gear, workshop
+from zdzm.core.rng import Rng
+from zdzm.data import artifacts as A
+
+
+for width, height in ((100, 30), (60, 26)):
+    size = "%d×%d " % (width, height)
+    p = make_player("C01", 15)
+    p.update(char_id="workshop", gold=60000, materials={A.TIDE_DUST: 20, gear.MAT_ADVANCE: 8})
+    rng = Rng(402)
+    parts = [drop.make_item("HG_DROP_DRAGON_OLD", 12, rng, named=(*piece, 3))
+             for piece in (*A.DRAGON_PIECES, A.DRAGON_PIECES[0], A.DRAGON_PIECES[0])]
+    p["bag"] = parts[:2] + parts[3:]
+    p["equipped"] = {"weapon": mkitem("before_forge", "炉前长兵", 1, 48), "body": parts[2]}
+    storage.save(p)
+    t = VTerm(rows=height, cols=width)
+    t.send(b"1\r", 0.3)
+    trace = bytearray()
+
+    def drive(*keys):
+        for key in keys:
+            trace.extend(t.send(key, 0.16))
+        return "\n".join(t.rows())
+
+    down = b"\x1b[B"
+    enter = b"\r"
+    gear_txt = drive(b"g\r", down, down, b"u")
+    check(size + "g 可脱下装备供合成，不丢原件",
+          "护甲  （空）" in gear_txt and "已脱下 玄武甲" in gear_txt
+          and any(it["name"] == "玄武甲" for it in storage.load("workshop")["bag"]))
+    roster = drive(b"q", b"npc\r")
+    functions = drive(enter)
+    recipe = drive(enter)
+    drive(b"n")
+    canceled = storage.load("workshop")
+    check(size + "多宝道人功能替换 NPC 列表，预览五件及费用且取消不掉料",
+          "NPC 列表" in roster and "多宝道人" in roster and "太上乾坤炉" in roster
+          and "NPC 列表" not in functions and "合成法宝" in functions and "升级法宝" in functions
+          and all(name in recipe for _, name, _ in A.DRAGON_PIECES)
+          and "金币：需 1200" in recipe and "法宝灵尘：需 8" in recipe
+          and "已取消" in "\n".join(t.rows()) and canceled["gold"] == 60000
+          and canceled["materials"][A.TIDE_DUST] == 20
+          and not canceled["artifacts_owned"] and len(canceled["bag"]) == len(parts))
+    drive(enter, b"y", down, enter, enter, b"y", b"q", b"q")
+    art = drive(b"art\r")
+    up = drive(b"u")
+    after = drive(b"y")
+    check(size + "多宝升级和 art 的 u 使用同一份法宝等级、相性和费用",
+          "品阶：传说" in art and "Lv2/12" in art and " u 升级" in art
+          and "Lv2 → Lv3" in up and "金币：需 225" in up
+          and "Lv3/12" in after and "成长" in after)
+    furnace = drive(b"q", b"npc\r", down, enter)
+    equip_ops = drive(enter)
+    drive(enter, enter, b"y", down, enter, enter, b"y", b"3", enter, b"y", b"q")
+    materials = drive(down, enter)
+    drive(enter, b"y", b"q", b"q")
+    saved = storage.load("workshop")
+    check(size + "乾坤炉实际强化、升阶、合成装备并炼出高阶材料",
+          "NPC 列表" not in furnace and "装备" in furnace and "材料" in furnace
+          and all(s in equip_ops for s in ("强化", "升阶", "合成装备"))
+          and "合成海眼定纹" in materials
+          and saved["equipped"]["weapon"]["plus"] == 1
+          and saved["equipped"]["weapon"]["quality"] == 2
+          and any(it["name"] == "龙纹·青龙刀" and it["quality"] == 4 for it in saved["bag"])
+          and saved["materials"] == {A.TIDE_DUST: 7, gear.MAT_ADVANCE: 3, A.TIDE_CORE: 1}
+          and saved["gold"] == 56745)
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", trace.decode("utf-8", "replace"))
+    overflow = [r for r in text.splitlines() if vw(r) >= width]
+    screen = t.rows()
+    check(size + "NPC 与法宝菜单不折行，返回提示符无残留",
+          not overflow and any(r.rstrip().endswith(">") for r in screen)
+          and not any("◆ NPC 列表" in r or "法宝详情" in r for r in screen), overflow[:1])
+    t.close()
+
+print("=== 屏幕级：背包分解 ===")
+for width, height in ((100, 30), (60, 26)):
+    size = "%d×%d " % (width, height)
+    p = make_player()
+    dragon = dict(mkitem("dragon", "青龙刀", 3, 100), ilvl=12,
+                  item_key=A.DRAGON_PIECES[0][0])
+    tempered = dict(mkitem("tempered", "强化长兵", 4, 180), ilvl=16, plus=2)
+    locked = dict(mkitem("locked", "锁住的戒指", 4, 6), slot="ring", main="crit", locked=True)
+    scraps = [dict(mkitem(f"boots{i}", f"布靴{i}", 0, 1), slot="boots", main="def")
+              for i in range(9)]
+    p.update(char_id="salvage", gold=500, bag=[dragon, tempered, locked, *scraps],
+             materials={A.TIDE_DUST: 5, workshop.MAT_IRON: 3})
+    p["equipped"]["weapon"] = mkitem("worn", "已穿长兵", 2, 50)
+    storage.save(p)
+    t = VTerm(rows=height, cols=width)
+    t.send(b"1\r", 0.3)
+    raw = t.send(b"b\r", 0.3)
+    bag = t.rows()
+    sell_row = next((i for i, ln in enumerate(bag) if "[a]全卖" in ln), -1)
+    raw += t.send(b"v", 0.2)
+    preview = "\n".join(t.rows())
+    raw += t.send(b"\r", 0.2)
+    canceled = "\n".join(t.rows())
+    check(size + "分解入口在出售下方，批量先显示产出，回车默认取消",
+          0 <= sell_row < height - 1 and "[d]分解 [v]批量分解" in bag[sell_row + 1]
+          and "法宝灵尘 5" in bag[sell_row + 1]
+          and all(s in preview for s in ("分解背包 10 件", "法宝合成原件也会被分解",
+                                         "精铁 +6", "灵绸 +18", "法宝灵尘 +1", "不可撤销"))
+          and "已取消" in canceled and "12/100 格" in canceled
+          and storage.load("salvage")["materials"] == p["materials"])
+    raw += t.send(b"v", 0.2)
+    raw += t.send(b"y", 0.2)
+    saved = storage.load("salvage")
+    check(size + "批量分解横跨背包分页，保留锁件和强化件，产出立即存档",
+          saved["bag"] == [tempered, locked] and saved["equipped"] == p["equipped"]
+          and saved["gold"] == 500 and saved["materials"] ==
+          {A.TIDE_DUST: 6, workshop.MAT_IRON: 9, workshop.MAT_SILK: 18})
+    raw += t.send(b"d", 0.2)
+    preview = "\n".join(t.rows())
+    raw += t.send(b"y", 0.2)
+    saved = storage.load("salvage")
+    check(size + "单拆可确认消耗强化传说，获得两份灵尘",
+          all(s in preview for s in ("强化长兵", "强化 +2", "精铁 +8", "法宝灵尘 +2"))
+          and saved["bag"] == [locked] and saved["materials"] ==
+          {A.TIDE_DUST: 8, workshop.MAT_IRON: 17, workshop.MAT_SILK: 18})
+    blocked = t.send(b"d", 0.2) + t.send(b"v", 0.2)
+    raw += blocked + t.send(b"q", 0.2)
+    notice = blocked.decode("utf-8", "replace")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode("utf-8", "replace"))
+    overflow = [ln for ln in text.splitlines() if vw(ln) >= width]
+    screen = t.rows()
+    check(size + "锁件不进确认，分解和退出不折行、不残留背包",
+          "先按 l 解锁" in notice and "没有可批量分解的装备" in notice
+          and "确认分解" not in notice and not overflow
+          and any(ln.rstrip().endswith(">") for ln in screen)
+          and not any("◆ 背包" in ln for ln in screen), overflow[:1])
+    check_help(t, size)
     t.close()
 
 print()

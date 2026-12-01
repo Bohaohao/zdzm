@@ -221,7 +221,8 @@ class Battle:
             self._emit("spend", src=p["id"], cost=cost, refund=refund,
                        resource=p["resource"])
 
-        mult = sk["mult"][lv - 1]
+        affinity = A.skill_damage_mult(p)
+        mult = sk["mult"][lv - 1] * affinity
         total = 0
         crits = 0
         hp_before = m["hp"]
@@ -236,7 +237,7 @@ class Battle:
         # 洞明追加（回响不独立暴击）
         add_dmg = 0
         if p["realm"] and sk.get("realm_add"):
-            add_dmg, _ = self._deal_damage(p, m, sk["realm_add"][lv - 1], can_crit=False)
+            add_dmg, _ = self._deal_damage(p, m, sk["realm_add"][lv - 1] * affinity, can_crit=False)
             total += add_dmg
         healed = _apply_lifesteal(p, hp_before - m["hp"])
 
