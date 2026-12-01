@@ -10,6 +10,7 @@
 from collections import Counter
 from functools import lru_cache
 
+from zdzm.data.artifacts import TIGER_STAFF_KEYS
 from zdzm.data import monsters as MS
 from zdzm.data import zones as Z
 
@@ -37,7 +38,6 @@ PROFILES = {
     "HG_DROP_SHARK_PUBLIC":       {"tier": "PUBLIC", "drop": 100, "rare": 100, "count": 2},
     "HG_DROP_DRAGON_OLD":         {"tier": "DUNGEON", "drop": 100, "rare": 100, "count": 3},
     "HG_DROP_DRAGON_REVERSE":     {"tier": "DUNGEON", "drop": 100, "rare": 100, "count": 3},
-    "HG_DROP_OX_RAID":            {"tier": "RAID",   "drop": 100, "rare": 100, "count": 3},
 }
 
 QUALITY_NAMES = ["普通", "精良", "稀有", "史诗", "传说"]
@@ -49,7 +49,6 @@ QUALITY_WEIGHTS = {
     "MAJOR":   [15, 35, 32, 15, 3],
     "PUBLIC":  [10, 32, 35, 18, 5],
     "DUNGEON": [5, 25, 38, 25, 7],
-    "RAID":    [5, 25, 38, 25, 7],
 }
 
 # 保底池：显式登记，禁止静默共用（策划案约束）
@@ -84,6 +83,7 @@ _AFFIX_POOL = {
     **dict.fromkeys(("helm", "body", "belt"), ("hp", "def", "atk", "dr_pct")),
     **dict.fromkeys(("bracer", "boots"), ("aps_pct", "hp", "def", "crit")),
 }
+_STAFF_AFFIX_POOL = ("matk", "crit", "lifesteal_pct", "dr_pct")
 _FLAT_AFFIX_RANGES = ((8, 10), (11, 14), (15, 20), (22, 28), (30, 38))
 _PCT_AFFIX_RANGES = {
     "crit":         ((5, 9), (10, 14), (15, 19), (20, 24), (25, 30)),
@@ -147,8 +147,7 @@ def _profile_affix_means(profile_key, level):
     return _affix_means(level, {profile_key: 1})
 
 
-def _roll_affixes(slot, count, means, rng):
-    pool = _AFFIX_POOL[slot]
+def _roll_affixes(pool, count, means, rng):
     rolls = []
     for _ in range(count):
         stat = rng.choice(pool)
@@ -156,13 +155,32 @@ def _roll_affixes(slot, count, means, rng):
         if stat in _PCT_AFFIX_RANGES:
             value = rng.randint(*_PCT_AFFIX_RANGES[stat][quality]) / 10
         else:
-            value = max(1, round(means[stat] * rng.randint(*_FLAT_AFFIX_RANGES[quality]) / 100))
+            # 法攻沿用同阶段的武器数值曲线，不写入物攻。
+            mean = means["atk" if stat == "matk" else stat]
+            value = max(1, round(mean * rng.randint(*_FLAT_AFFIX_RANGES[quality]) / 100))
         rolls.append({"stat": stat, "quality": quality, "value": value})
     return rolls
 
 
 def quality_index(weights, rng):
     return rng.weighted([(i, w) for i, w in enumerate(weights)])
+
+
+def migrate_tiger_staff(item):
+    """纠正旧版白虎杖的属性，不改词条品质、顺序或抽取位置。"""
+    if item.get("item_key") not in TIGER_STAFF_KEYS or item.get("main") != "atk":
+        return
+    item["main"] = "matk"
+    for roll in item.get("affixes") or ():
+        if roll["stat"] == "atk":
+            roll["stat"] = "matk"
+        elif roll["stat"] == "aps_pct":
+            quality = roll["quality"]
+            lo, hi = _PCT_AFFIX_RANGES["aps_pct"][quality]
+            start, end = _PCT_AFFIX_RANGES["dr_pct"][quality]
+            fraction = (roll["value"] * 10 - lo) / (hi - lo)
+            roll["stat"] = "dr_pct"
+            roll["value"] = round((start + fraction * (end - start)) / 10, 1)
 
 
 def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None, named=None):
@@ -177,7 +195,9 @@ def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None, named=N
     if named is not None:
         item_key, name, slot, qi = named
     else:
+        item_key = None
         name = prefix + (WEAPON_NAME if slot == "weapon" else SLOTS[slot]["name"])
+    is_staff = item_key in TIGER_STAFF_KEYS
     sd = SLOTS[slot]
     item = {
         "instance_id": "itm_%06d" % serial,
@@ -187,17 +207,18 @@ def make_item(profile_key, level, rng, min_quality=0, *, stage_key=None, named=N
         "quality": qi,
         "quality_name": QUALITY_NAMES[qi],
         "ilvl": level,
-        "main": sd["main"],
+        "main": "matk" if is_staff else sd["main"],
         "value": _base_item_value(sd, level, qi),
     }
-    if named is not None:
+    if item_key is not None:
         item["item_key"] = item_key
     count = _AFFIX_COUNT[qi]
     if count:
         means = (_stage_affix_means(stage_key) if stage_key is not None
                  else _profile_affix_means(profile_key, level))
         # 只派生，不推进结算随机流；整数标签跨进程稳定。
-        item["affixes"] = _roll_affixes(slot, count, means, rng.fork(serial))
+        pool = _STAFF_AFFIX_POOL if is_staff else _AFFIX_POOL[slot]
+        item["affixes"] = _roll_affixes(pool, count, means, rng.fork(serial))
     return item
 
 

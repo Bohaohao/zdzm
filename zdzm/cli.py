@@ -20,6 +20,7 @@ from zdzm.core.progress import (
     auto_spend, downgrade, downgrade_reason,
 )
 from zdzm.core import gear, storage, workshop as WSHOP
+from zdzm.core import raid
 from zdzm.data import classes as C
 from zdzm.data import zones as Z
 from zdzm.data import instances as I
@@ -210,8 +211,8 @@ def _print_gear_view(labels, selected, sections, height, offset):
 
 
 MODE_CN = {
-    "push": "推图", "farm": "循环刷", "stage_loop": "单关循环",
-    "region": "副本中", "region_loop": "副本循环",
+    "push": "推图",
+    "region": "副本中", "region_loop": "整区循环",
     "instance": "副本中", "town": "城镇",
 }
 
@@ -263,10 +264,13 @@ def show_status(p, camp, speed=1.0):
         p["aps"], leech, " [满]" if leech >= LIFESTEAL_CAP else "",
         dr, " [满]" if dr >= EQUIP_DR_CAP else ""))
     lines.append("战力 %-5d 金币 %-7d 技能点 %d" % (pw(p), p.get("gold", 0), p["skill_points"]))
+    if p["raid_marks"]:
+        lines.append(f"团队本代币 {p['raid_marks']}")
     lines.append("-")
-    art = A.artifact(p.get("artifact"))
-    if art:
-        lines.append("法宝 %s  %s" % (art["name"], c(_effect_text(art), "gray")))
+    if item := A.active_item(p):
+        art = A.artifact(item["key"])
+        lines.append("法宝 %s  %s" % (_artifact_label(p["active_artifact"], item),
+                                        c(_effect_text(art), "gray")))
     else:
         lines.append("法宝 %s" % c("（无）", "gray"))
     lines.append("进度 %s %s · %s" % (camp.stage, Z.get(camp.stage)["name"], mode_cn(camp)))
@@ -293,7 +297,7 @@ def _effect_text(art):
 
 
 def item_line(it):
-    unit = {"atk": "攻", "def": "防", "hp": "血", "crit": "暴击"}.get(it["main"], it["main"])
+    unit = {"atk": "攻", "matk": "法攻", "def": "防", "hp": "血", "crit": "暴击"}.get(it["main"], it["main"])
     plus = "+%d " % it["plus"] if it.get("plus") else ""
     return "%s%s %s %s%d ·%d" % (
         plus, it["name"], gear.QUALITY_NAMES[it["quality"]],
@@ -308,7 +312,8 @@ def _item_name(it):
 
 
 _ITEM_STATS = {
-    "atk": ("攻击", ""), "def": ("防御", ""), "hp": ("生命", ""), "crit": ("暴击率", "%"),
+    "atk": ("攻击", ""), "matk": ("法术攻击", ""), "def": ("防御", ""), "hp": ("生命", ""),
+    "crit": ("暴击率", "%"),
     "aps_pct": ("攻速", "%"), "lifesteal_pct": ("全能吸血", "%"), "dr_pct": ("减伤", "%"),
 }
 
@@ -330,6 +335,11 @@ def _swap_text(slot, gain):
     return f"换上{gear.SLOT_NAMES[slot]}：战力{change}"
 
 
+def _item_requirement(it):
+    cls = gear.required_class(it)
+    return "仅%s可穿戴" % C.CLASSES[cls]["name"] if cls else ""
+
+
 def _item_details(it, slot, fresh=False, swap=None):
     if it is None:
         return ["%s没有装备。" % slot, "击败敌人获取装备，或从背包穿戴。"]
@@ -346,6 +356,8 @@ def _item_details(it, slot, fresh=False, swap=None):
         f"基础 {base:g}{unit}  ·  强化 +{plus}（属性 +{bonus:g}{unit}）",
         "排序评分 %g" % gear.score(it),
     ]
+    if requirement := _item_requirement(it):
+        lines.insert(2, requirement)
     if swap is not None and swap[0] is not None:
         lines.append(_swap_text(*swap))
     lines.extend(_item_affix_lines(it))
@@ -479,6 +491,8 @@ def show_bag(p, limit=None):
         slot, g = gear.best_slot(p, it)
         if it.get("locked"):
             mark = c("锁", "gold")
+        elif slot is None:
+            mark = c("禁", "red")
         elif g > gear.POWER_EPSILON:
             mark = c(_t.sym("↑"), "green")
         elif g < -gear.POWER_EPSILON:
@@ -486,8 +500,8 @@ def show_bag(p, limit=None):
         else:
             mark = "="
         lines.append("[%2d] %s %s" % (i, mark, item_line(it)))
-        lines.append("  排序评分 %g%s" % (
-            gear.score(it), "  " + _swap_text(slot, g) if slot else ""))
+        preview = _swap_text(slot, g) if slot else _item_requirement(it)
+        lines.append(("  排序评分 %g  " % gear.score(it) + preview).rstrip())
         lines.extend("  " + row for row in _item_affix_lines(it))
     if len(bag) > limit:
         lines.append(c("…… 还有 %d 件（进背包分页查看）" % (len(bag) - limit), "gray"))
@@ -555,16 +569,27 @@ def _cost_lines(p, cost):
     ]
 
 
-def _artifact_details(p, key):
-    art = A.artifact(key)
-    growth = p["artifact_growth"].get(key)
+def _artifact_label(index, item):
+    name = A.artifact(item["key"])["name"]
+    growth = item.get("growth")
+    tail = f" {growth['element']}相 Lv{growth['level']} {growth['growth'] / 10:.1f}" if growth else ""
+    return f"[{index}] {name}{tail}"
+
+
+def _artifact_details(p, index):
+    item = p["artifacts"][index]
+    art = A.artifact(item["key"])
+    growth = item.get("growth")
     level = growth["level"] if growth else 1
     quality = art["quality"]
     rank = c(gear.QUALITY_NAMES[quality], _ITEM_QUALITY_COLORS[quality])
-    lines = [art["name"], f"品阶：{rank}   法宝 Lv{level}/{A.MAX_LEVEL}",
-             _affinity_text(growth), "固有效果：" + _effect_text(art)]
-    lines.append(art["desc"])
-    if quote := WSHOP.artifact_upgrade_quote(p, key):
+    lines = [f"[{index}] {art['name']}"]
+    if item["key"] != A.TIDE_SEAL:
+        lines.extend([f"品阶：{rank}", "固有效果：" + _effect_text(art), art["desc"], "暂不可培养"])
+        return lines
+    lines.extend([f"品阶：{rank}   法宝 Lv{level}/{A.MAX_LEVEL}",
+                  _affinity_text(growth), "固有效果：" + _effect_text(art), art["desc"]])
+    if quote := WSHOP.artifact_upgrade_quote(p, index):
         lines.append(f"升至 Lv{level + 1}：")
         lines.extend(_cost_lines(p, quote[1]))
     else:
@@ -573,34 +598,34 @@ def _artifact_details(p, key):
 
 
 def show_artifact(p):
-    owned = p["artifacts_owned"]
+    owned = p["artifacts"]
     if not owned:
-        return panel("法宝", ["还没有法宝。龙宫旧潮掉落五件史诗原件。",
-                              "npc → 多宝道人：合成传说法宝定潮玄印。"], 58)
+        return panel("法宝", ["还没有法宝。龙宫旧潮的五件史诗可以合成定潮玄印。",
+                              "牛魔旧战场的稀有奖励是熔脉劫核。"], 58)
     lines = []
-    for i, key in enumerate(owned):
+    for i in range(len(owned)):
         if lines:
             lines.append("-")
-        detail = _artifact_details(p, key)
-        mark = "已穿戴" if key == p.get("artifact") else "未穿戴"
-        lines.extend([f"[{i}] {detail[0]} · {mark}", *detail[1:]])
+        detail = _artifact_details(p, i)
+        mark = "已穿戴" if i == p["active_artifact"] else "未穿戴"
+        lines.extend([f"{detail[0]} · {mark}", *detail[1:]])
     lines.append("artifact <编号> 切换；npc 升级法宝")
     return panel("法宝", lines, 58)
 
 
 def artifact_menu(camp):
     p = camp.p
-    owned = p["artifacts_owned"]
+    owned = p["artifacts"]
     if not owned or not sys.stdin.isatty():
         print(show_artifact(p))
         return
-    idx = owned.index(p["artifact"]) if p["artifact"] in owned else 0
+    idx = p["active_artifact"] or 0
     while True:
-        key = owned[idx]
-        labels = [("● " if k == p["artifact"] else "○ ") + A.artifact(k)["name"] for k in owned]
+        labels = [("● " if i == p["active_artifact"] else "○ ") + _artifact_label(i, item)
+                  for i, item in enumerate(owned)]
         MENU.begin()
         print("  " + c(_t.sym("◆") + " 法宝", "cyan"))
-        _print_detail_list(labels, idx, "法宝详情", _artifact_details(p, key), MENU.capacity(2))
+        _print_detail_list(labels, idx, "法宝详情", _artifact_details(p, idx), MENU.capacity(2))
         print("  " + clip("↑↓ 选择  回车穿戴  u 升级  Esc/q 返回", cols() - 4))
         MENU.settle()
         pressed = MENU._read_key()
@@ -610,15 +635,15 @@ def artifact_menu(camp):
         if pressed in ("up", "down"):
             idx = (idx + (1 if pressed == "down" else -1)) % len(owned)
         elif pressed == "enter":
-            _equip_artifact(camp, key)
+            _equip_artifact(camp, idx)
         elif pressed == "u":
             MENU.clear_menu()
-            _upgrade_artifact(camp, key)
+            _upgrade_artifact(camp, idx)
 
 
-def _equip_artifact(camp, key):
-    if camp.p["artifact"] != key:
-        camp.p["artifact"] = key
+def _equip_artifact(camp, index):
+    if camp.p["active_artifact"] != index:
+        camp.p["active_artifact"] = index
         recalc(camp.p)
         camp.save_now()
 
@@ -645,9 +670,8 @@ HELP_GROUPS = [
         ("titles", "已获得称号"),
     ]),
     ("战斗", [
-        ("push", "自动推图；到 6-4 篇章末停下结算"),
-        ("farm 1-2", "循环刷单关"),
-        ("farm 1-*", "循环刷整个区域（或写 MOUNTAIN）"),
+        ("push", "自动推图；死亡回本区入口，篇章末停下"),
+        ("farm 1", "整区循环；farm 1-3 也从 1-1 开始"),
         ("enter", "选副本进入（主线 / 隐藏副本）"),
     ]),
     ("成长", [
@@ -1101,7 +1125,7 @@ def _bag_loop(camp):
         if page_rows:
             it = bag[idx]
             swap = gear.best_slot(p, it)
-            target = swap[0]
+            target = swap[0] or it["slot"]
             slot_name = gear.SLOT_NAMES.get(target, "对应部位")
             worn = p["equipped"].get(target)
             sections = [
@@ -1131,7 +1155,7 @@ def _bag_loop(camp):
         elif key in ("enter", "e") and page_rows:
             slot, g = swap
             if slot is None:
-                toast = "这个部位没有对应槽位"
+                toast = _item_requirement(it) or "这个部位没有对应槽位"
                 continue
             if g < -gear.POWER_EPSILON and not confirm("%s 会让战力 %+.2f，仍要换？" % (
                     it["name"], g)):
@@ -1249,7 +1273,9 @@ def enter_menu(p, camp):
         if kind == "inst":
             opts = []
             for inst in I.list_all():
-                done = _t.sym("✓") if inst["key"] in (p.get("instance_clears") or []) else " "
+                key = inst["key"]
+                done = _t.sym("✓") if (key in p["instance_clears"]
+                                        or p.get("instance_counts", {}).get(key)) else " "
                 opts.append(("%s %-10s Lv%-2d" % (done, inst["name"], inst["level"]),
                              inst["key"],
                              "限时 %s" % _mmss(inst["time_limit"])))
@@ -1324,7 +1350,7 @@ class BattleLogger:
             tail += c("  [等 %d 件]" % (len(got) - 2), "gray")
         print("%s %s %s 倒下  %s%s%s" % (
             self._head(), c("×", "yellow"), L.named(mon["name"]),
-            c("+%d 经验" % mon.get("xp", 0), "green"),
+            c("+%d 经验" % mon["xp"], "green") if mon.get("xp") else "",
             c("  +%d 金" % gold, "gold") if gold else "", tail))
 
     def say(self, kind, **kw):
@@ -1361,10 +1387,17 @@ class BattleLogger:
             print("%s %s 进入 %s · %d 阶段" % (
                 t, c("▶", "cyan"), kw["name"], kw["stages"]))
         elif kind == "death":
-            where = "副本内，进度重置" if kw.get("instance") else "重试本关"
+            if kw.get("retry"):
+                where = "本区重开"
+            elif kw.get("raid"):
+                where = "副本失败"
+            else:
+                where = "副本内，进度重置" if kw.get("instance") else "重试本关"
             print("%s %s 死亡 Lv.%d  损失 -%d 金 / -%d 经验  %s" % (
                 t, c("X", "red"), kw["level"], kw.get("gold", 0),
                 kw.get("xp", 0), c(where, "gray")))
+            if retry := kw.get("retry"):
+                print(f"{t} 返回区域入口 {retry}（失败于 {kw['stage']}）")
         elif kind == "instance_reset":
             print("%s %s %s 从第一波重来" % (t, c("↺", "yellow"), kw["name"]))
         elif kind == "levelup":
@@ -1386,10 +1419,15 @@ class BattleLogger:
         elif kind == "instance_clear":
             self._instance_panel(kw)
         elif kind == "instance_fail":
+            reason = {"death": "角色阵亡，未领取通关奖励",
+                      "left": "主动退出，未领取通关奖励",
+                      "unqualified": "未满足通关资格，未发放奖励"}.get(kw["reason"])
+            if reason is None:
+                reason = "用时 %s，达到限时 %s" % (_mmss(kw["time"]), _mmss(kw["limit"]))
             print()
             print(panel("副本失败", [
                 "%s %s" % (c("X", "red"), kw["name"]),
-                "用时 %s，超过限时 %s" % (_mmss(kw["time"]), _mmss(kw["limit"])),
+                reason,
                 "进度已清空，重新 enter 再来",
             ], 52))
         elif kind == "set_gain":
@@ -1405,8 +1443,11 @@ class BattleLogger:
                 t, c("!", "red"), kw["streak"]))
             if kw.get("instance"):
                 print(c("    副本失败，已退出。可重新 enter 挑战，或 farm 提升装备", "gray"))
+            elif self.ref[0].mode == "region_loop":
+                number = kw["stage"].split("-", 1)[0]
+                print(c(f"    再敲 farm {number} 重开本区，或选择其他区域", "gray"))
             else:
-                print(c("    farm 1-1 刷装备，或再敲 push 继续", "gray"))
+                print(c("    farm 1 刷装备，或再敲 push 继续", "gray"))
 
     def _instance_panel(self, kw):
         loot = kw.get("loot") or []
@@ -1419,7 +1460,31 @@ class BattleLogger:
         lines.append("用时 %s / 限时 %s   评价 %s" % (
             _mmss(kw["time"]), _mmss(kw.get("limit") or 0), c(grade, "gold")))
         lines.append("-")
-        if not loot:
+        award = kw.get("raid")
+        if award:
+            if award["gold"]:
+                lines.append(f"固定奖励：金币 +{award['gold']}、进阶材料 +{award['advance']}")
+            else:
+                lines.append("固定奖励未领取：金币、代币或材料已达上限")
+            lines.append(f"团队本代币 +{award['raid_marks']}")
+            first = award["first_clear"]
+            if first == "granted":
+                lines.append("首通奖励：镇守套装 4 件（已装备）")
+            elif first == "duplicate":
+                lines.append("首通套装重复，折算团队本代币 2 枚")
+            elif first == "cap":
+                lines.append("代币已满，保留首通领奖资格")
+            rare = award["rare"]
+            if rare == "granted":
+                prefix = "保底获得" if award["forced"] else "稀有掉落"
+                lines.append(f"{prefix}：熔脉劫核（art 选择穿戴）")
+            elif rare == "duplicate":
+                lines.append("熔脉劫核重复，折算团队本代币 3 枚")
+            elif rare == "cap":
+                lines.append("代币已满，劫核未转换，保底不变")
+            else:
+                lines.append(f"未掉落熔脉劫核 · 保底累计 {award['pity_after']}/{raid.GUARANTEE}")
+        elif not loot:
             lines.append("掉落 0 件")
         else:
             lines.append("掉落 %d 件" % len(loot))
@@ -1433,10 +1498,6 @@ class BattleLogger:
             lines.append("-")
             lines.extend(f"{WSHOP.MATERIAL_NAMES[k]} +{n}" for k, n in materials.items())
             lines.append("龙宫五件可找 npc → 多宝道人合成法宝")
-        if kw.get("first") and kw.get("reward"):
-            sd = A.set_def(kw["reward"])
-            lines.append("-")
-            lines.append("首通奖励：%s 套装 4 件（已装备）" % c(sd["name"], "gold"))
         print()
         print(panel("副本结算", lines, 58))
 
@@ -1747,11 +1808,9 @@ def _workshop_confirm(p, title, details, cost, *, ready=True):
 
 def _craft_seal(camp):
     p = camp.p
-    if A.TIDE_SEAL in p["artifacts_owned"]:
-        print("  已拥有定潮玄印，无须重复合成")
-        return
     pieces = WSHOP.dragon_inputs(p)
-    lines = ["传说定潮玄印 Lv1；随机五行相性和成长 1.0–1.8"]
+    lines = ["传说定潮玄印 Lv1；随机五行相性和成长 1.0–1.8",
+             "同名法宝分别保留，不会覆盖旧件"]
     for key, name, _ in A.DRAGON_PIECES:
         stack = pieces.get(key)
         lines.append(f"{name}：消耗评分 {gear.score(stack[0]):g} 的原件" if stack
@@ -1767,22 +1826,23 @@ def _craft_seal(camp):
         print(c("  合成定潮玄印：", "gold") + _affinity_text(growth))
 
 
-def _upgrade_artifact(camp, key):
+def _upgrade_artifact(camp, index):
     p = camp.p
-    quote = WSHOP.artifact_upgrade_quote(p, key)
+    quote = WSHOP.artifact_upgrade_quote(p, index)
     if not quote:
-        print("  法宝未获得或已到等级上限")
+        print("  该法宝不可培养或已到等级上限")
         return
     next_growth, cost = quote
     level = next_growth["level"]
+    name = A.artifact(p["artifacts"][index]["key"])["name"]
     if not _workshop_confirm(p, "升级法宝", [
-            f"{A.artifact(key)['name']}  Lv{level - 1} → Lv{level}",
+            f"[{index}] {name}  Lv{level - 1} → Lv{level}",
             "升级后：" + _affinity_text(next_growth),
     ], cost):
         return
-    if WSHOP.upgrade_artifact(p, key):
+    if WSHOP.upgrade_artifact(p, index):
         camp.save_now()
-        print(c(f"  {A.artifact(key)['name']} 已升至 Lv{level}", "green"))
+        print(c("  已升级 " + _artifact_label(index, p["artifacts"][index]), "green"))
 
 
 def _artifact_workshop(camp):
@@ -1792,11 +1852,11 @@ def _artifact_workshop(camp):
     ])) not in (None, "back"):
         if action == "craft":
             _craft_seal(camp)
-        elif camp.p["artifacts_owned"]:
-            key = menu("升级法宝", [(A.artifact(k)["name"], k, "")
-                                      for k in camp.p["artifacts_owned"]])
-            if key not in (None, "back"):
-                _upgrade_artifact(camp, key)
+        elif camp.p["artifacts"]:
+            index = menu("升级法宝", [(_artifact_label(i, item), i, "")
+                                      for i, item in enumerate(camp.p["artifacts"])])
+            if index not in (None, "back"):
+                _upgrade_artifact(camp, index)
         else:
             print("  尚无法宝；先合成定潮玄印")
 
@@ -2132,6 +2192,8 @@ def main():
                              or camp.paused, title=title)
             except KeyboardInterrupt:
                 print()
+                if camp.mode == "instance" and camp.instance == I.OX_RAID:
+                    camp.on_instance_fail("left")
             print(c("  离开 · %s %s" % (camp.stage, mode_cn(camp)), "gray"))
             continue
 
@@ -2241,11 +2303,11 @@ def main():
 
         if cmd in ("artifact", "art"):
             if arg and arg[0].isdigit():
-                owned = p["artifacts_owned"]
+                owned = p["artifacts"]
                 i = int(arg[0])
                 if 0 <= i < len(owned):
-                    _equip_artifact(camp, owned[i])
-                    print(c("  已切换到 %s" % A.artifact(owned[i])["name"], "green"))
+                    _equip_artifact(camp, i)
+                    print(c("  已切换到 " + _artifact_label(i, owned[i]), "green"))
                 else:
                     print(c("  没有这个法宝编号", "red"))
             else:
@@ -2289,41 +2351,27 @@ def main():
             continue
 
         if cmd == "farm":
-            key = arg[0] if arg else None
-            if not key:
-                print(c("  用法：farm 1-2（单关） / farm 1-*（整区）", "red"))
-                print(c("  可用：%s" % " ".join(
-                    Z.REGIONS_BY_KEY[r]["stages"][0]["key"] for r in Z.REGIONS), "gray"))
+            if len(arg) != 1:
+                print(c("  用法：farm <区域编号>  例 farm 1（整区）", "red"))
+                print(c("  区域编号：" + " / ".join(Z.REGION_KEYS_BY_NUMBER), "gray"))
                 continue
+            key = arg[0]
             if key in Z.STAGES:
-                camp.farm_stage(key)
-                desc = "%s 单关循环" % key
-            elif key.endswith("-*") or key.upper() in Z.REGIONS_BY_KEY:
-                if key.endswith("-*"):
-                    prefix = key.split("-")[0] + "-"
-                    region = None
-                    for r in Z.REGIONS:
-                        if r["stages"][0]["key"].startswith(prefix):
-                            region = r["key"]
-                            break
-                else:
-                    region = key.upper()
-                if not region:
-                    print(c("  没有这个区域：%s" % key, "red"))
-                    continue
-                camp.farm_region(region)
-                desc = "%s 整区循环（%d 阶段）" % (
-                    Z.REGIONS_BY_KEY[region]["name"],
-                    len(Z.REGIONS_BY_KEY[region]["stages"]))
+                region = Z.region_of(key)
             else:
-                print(c("  没有这个关卡：%s" % key, "red"))
+                region = Z.REGION_KEYS_BY_NUMBER.get(key.removesuffix("-*"), key.upper())
+            if region not in Z.REGIONS_BY_KEY:
+                print(c(clip(f"  无法识别区域或关卡：{key}", cols() - 2), "red"))
                 continue
-            print(c("  循环刷 %s" % desc, "gray"))
+            camp.farm_region(region)
+            start, end = camp.region_stages[0], camp.region_stages[-1]
+            title = f"循环刷 {Z.REGIONS_BY_KEY[region]['name']}（{start} → {end}）"
+            print(c("  " + title, "gray"))
             print(c("  Ctrl+C 停止", "gray"))
             try:
                 run_realtime(camp, args.speed,
                              stop=lambda: camp.paused or camp.mode == "town",
-                             title="循环刷 %s" % desc)
+                             title=title)
             except KeyboardInterrupt:
                 print()
             print(c("  停止 · %s %s" % (camp.stage, mode_cn(camp)), "gray"))
@@ -2341,7 +2389,7 @@ def main():
             it = bag[i]
             slot, g = gear.best_slot(p, it)
             if slot is None:
-                print(c("  这个部位没有对应槽位", "red"))
+                print(c("  " + (_item_requirement(it) or "这个部位没有对应槽位"), "red"))
                 continue
             if g < -gear.POWER_EPSILON and not confirm("%s 会让战力 %+.2f，仍要换？" % (
                     it["name"], g)):

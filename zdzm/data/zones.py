@@ -94,6 +94,7 @@ for _r in REGIONS:
 
 
 REGIONS_BY_KEY = {r["key"]: r for r in REGIONS}
+REGION_KEYS_BY_NUMBER = {r["stages"][0]["key"].split("-", 1)[0]: r["key"] for r in REGIONS}
 
 
 def get(key):

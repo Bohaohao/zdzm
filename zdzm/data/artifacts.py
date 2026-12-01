@@ -18,11 +18,14 @@
 """
 
 TIDE_SEAL = "ART_HG_TIDE_SEAL"
+FLAME_CORE = "ART_HG_FLAME_CORE"
 TIDE_DUST = "MAT_ARTIFACT_DUST"
 TIDE_CORE = "MAT_HG_SEA_EYE_CORE"
+TIGER_STAFF_KEY = "EQ_HG_DRAGON_TIGER"
+TIGER_STAFF_KEYS = (TIGER_STAFF_KEY, TIGER_STAFF_KEY + "_FORGED")
 DRAGON_PIECES = (
     ("EQ_HG_DRAGON_AZURE", "青龙刀", "weapon"),
-    ("EQ_HG_DRAGON_TIGER", "白虎杖", "weapon"),
+    (TIGER_STAFF_KEY, "白虎杖", "weapon"),
     ("EQ_HG_DRAGON_TORTOISE", "玄武甲", "body"),
     ("EQ_HG_DRAGON_VERMILION", "朱雀戒", "ring"),
     ("EQ_HG_DRAGON_KIRIN", "麒麟袍", "body"),
@@ -53,8 +56,8 @@ ARTIFACTS = {
         },
         "deviation": "原为潮线预警提示；终端版无空间方位，改为资源循环强化",
     },
-    "ART_HG_FLAME_CORE": {
-        "key": "ART_HG_FLAME_CORE",
+    FLAME_CORE: {
+        "key": FLAME_CORE,
         "name": "熔脉劫核",
         "tier": "low_high",
         "quality": 2,
@@ -89,8 +92,18 @@ def set_def(key):
     return SETS.get(key)
 
 
+def active_item(p):
+    index = p["active_artifact"]
+    return p["artifacts"][index] if index is not None else None
+
+
+def owns(p, key):
+    return any(it["key"] == key for it in p["artifacts"])
+
+
 def effect_of(p):
-    a = ARTIFACTS.get(p.get("artifact") or "")
+    item = active_item(p)
+    a = ARTIFACTS.get(item["key"]) if item else None
     return (a or {}).get("effect") or {}
 
 
@@ -104,7 +117,8 @@ def affinity_bonus(growth):
 
 
 def active_affinity(p):
-    return affinity_bonus(p.get("artifact_growth", {}).get(p.get("artifact")))
+    item = active_item(p)
+    return affinity_bonus(item.get("growth") if item else None)
 
 
 def resource_gain_mult(p):

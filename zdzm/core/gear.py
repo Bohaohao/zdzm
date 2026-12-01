@@ -7,6 +7,7 @@
 import uuid
 
 from zdzm.core.state import recalc
+from zdzm.data.artifacts import TIGER_STAFF_KEYS
 from zdzm.data import classes as C
 
 # 玩家可用的槽位顺序（展示用）
@@ -32,8 +33,19 @@ def power(p):
     return (max(1.0, dps) ** 0.65) * (max(1.0, ehp) ** 0.35) * 10.0
 
 
+def required_class(item):
+    return "C03" if item.get("item_key") in TIGER_STAFF_KEYS else None
+
+
+def can_wear(p, item):
+    required = required_class(item)
+    return required is None or p.get("cls") == required
+
+
 def targets_for(p, item):
     """这件装备能进哪些槽。"""
+    if not can_wear(p, item):
+        return []
     slot = item["slot"]
     if slot == "ring":
         return ["ring1", "ring2"]
@@ -70,7 +82,9 @@ def best_slot(p, item):
 
 
 def equip(p, item, slot=None):
-    """强制穿到指定槽（没指定就选提升最大的）。返回被换下的装备或 None。"""
+    """穿到指定槽（默认选提升最大的）；不合职业不动装备。"""
+    if not can_wear(p, item):
+        return None
     if slot is None:
         slot, _ = best_slot(p, item)
     if slot is None:
@@ -92,7 +106,7 @@ def try_equip(p, item):
 
 
 # 静态排序不随玩家当前穿戴和词条上限变化。
-SCORE_WEIGHT = {"atk": 3.0, "def": 1.2, "hp": 0.25, "crit": 8.0,
+SCORE_WEIGHT = {"atk": 3.0, "matk": 3.0, "def": 1.2, "hp": 0.25, "crit": 8.0,
                 "aps_pct": 4.0, "lifesteal_pct": 2.0, "dr_pct": 4.0}
 
 
@@ -117,7 +131,7 @@ def equip_best(p):
         base = slot.rstrip("0123456789")
         cand, best = None, POWER_EPSILON
         for it in bag:
-            if it["slot"] == base:
+            if it["slot"] == base and can_wear(p, it):
                 gain = gain_on(p, it, slot)
                 if gain > best:
                     cand, best = it, gain
@@ -151,7 +165,7 @@ def junk_score(item):
 
 def equip_line(item):
     v = item["value"] * (1 + item.get("plus", 0) * 0.04)
-    unit = {"atk": "攻", "def": "防", "hp": "血", "crit": "暴击"}[item["main"]]
+    unit = {"atk": "攻", "matk": "法攻", "def": "防", "hp": "血", "crit": "暴击"}[item["main"]]
     plus = "+%d " % item["plus"] if item.get("plus") else ""
     return "%s%s %s %s%d" % (
         plus, item["name"], QUALITY_NAMES[item["quality"]], unit, round(v))

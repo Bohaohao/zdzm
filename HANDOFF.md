@@ -23,6 +23,7 @@ zdzm --no-color      # 关颜色（管道 / 日志 / 老终端）
 # 进去之后
 help                 # 全部命令
 push                 # 自动推图，Ctrl+C 停
+farm 1               # 循环刷第一区，每轮从 1-1 开始
 status / bag / gear  # 面板
 save / quit          # 手动存档 / 存档退出
 ```
@@ -30,7 +31,7 @@ save / quit          # 手动存档 / 存档退出
 存档在 `~/.zdzm/*.json`，纯本地、不联网。升级、通关、换装、改技能、买卖装备都会立刻自动存一次。
 
 **注意**：战斗运行态**故意不落盘**。副本/区域进行到一半退出，重开时会回到城镇 ——
-这是设计（`mode` 只允许 `push/farm/stage_loop/town`，其余读档时归一化），不是丢档 bug。
+只恢复 `push`、`town`，其余状态（含旧单关循环）读档后回城，不是丢档。
 
 **要求**：Python 3.9+，无第三方运行时依赖（`pyte` 只在跑屏幕级测试时需要）。
 
@@ -137,9 +138,9 @@ zdzm/
 | 设计纲要 | `DESIGN.md` | v0.2，977 行。含 §13 实现铁律 29 条、§11 依据审计（每条机制对应策划案出处） |
 | 使用说明 | `README.md` | 安装、命令表、战斗 HUD 说明 |
 | **易用性清单（已修）** | `docs/qa/qa-report-v0.4.md` | 真实 PTY 走查的 **63 条问题**（7 P0 / 36 P1 / 20 P2），已在 `0edde24` 全量修复。原文保留为现场记录 |
-| 回归测试 | `tools/dev_selftest.py` | **189** 条：战斗调度、词条、装备分解、龙宫掉落、工坊消耗、存档、副本限时 |
+| 回归测试 | `tools/dev_selftest.py` | **205** 条：战斗、推图回退、整区循环、掉落、职业穿戴、牛魔保底、法宝与存档 |
 | 交互冒烟 | `tools/dev_smoke.py` | **53** 条：所有命令、菜单、状态切换，捕获异常 |
-| 屏幕级测试 | `tools/dev_screen.py` | **85** 条：贴底、重影、折行和残字；装备对照、分解、NPC、法宝和帮助覆盖 100×30 与 60×26（需要 pyte） |
+| 屏幕级测试 | `tools/dev_screen.py` | **95** 条：贴底、重影、折行和残字；装备对照、职业穿戴、法宝、推图、刷图与奖励覆盖 100×30 与 60×26（需要 pyte） |
 | 无 UI 冒烟 | `tools/dev_app.py` | Lv1 单挑山猴跑 60 秒，只验证时间轴/事件/战势循环不崩。**Lv1 裸装通常打 4 只就倒下，结尾 WARN 是预期** |
 | 无 UI 推图 | `tools/dev_campaign.py` | 直接驱动 `Campaign`，不经过终端，用来观察长时间挂机的数值表现 |
 
@@ -209,7 +210,7 @@ v0.2 的原则是 **宁可写"没有"，不写"大概有"**。
 | 加/改命令、面板 | `zdzm/cli.py` | 已经 2070 行，别再往里堆新面板逻辑，考虑拆 `ui/panels.py` |
 | 战斗规则、技能结算 | `zdzm/core/combat.py` + `data/skills.py` | 不要引入未注入的 `random` |
 | 关卡、怪物、装备词条 | `zdzm/data/zones.py`、`monsters.py`、`zdzm/core/drop.py` | 词条不参与掉落四字段；改完跑 selftest |
-| 挂机状态机（push/farm/副本） | `zdzm/core/campaign.py` | 模式枚举只允许 `push/farm/stage_loop/town`，其余会被归一化 |
+| 挂机状态机（push/farm/副本） | `zdzm/core/campaign.py` | 仅推图/城镇可恢复，整区循环中途退出不续打 |
 | 存档字段 | `zdzm/core/storage.py` | `PERSIST` 白名单 + `DEFAULTS` 兜底，两处都要加 |
 | 菜单/按键 | `zdzm/ui/menu.py` | 见 §4.2 前两条 |
 | 颜色/宽度/降级 | `zdzm/ui/term.py` | 用 `vw()` 算宽度，`clip()` 截断 |
@@ -221,9 +222,9 @@ v0.2 的原则是 **宁可写"没有"，不写"大概有"**。
 
 ```bash
 # 改完必跑三套，全绿再提交
-python3 tools/dev_selftest.py     # 189
+python3 tools/dev_selftest.py     # 205
 python3 tools/dev_smoke.py        # 53
-python3 tools/dev_screen.py       # 85
+python3 tools/dev_screen.py       # 95
 ```
 
 **硬要求**：

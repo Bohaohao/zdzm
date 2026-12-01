@@ -402,9 +402,10 @@ _os.remove(path)
 pp2 = make_player("C01", 1)
 pp2["gold"] = 10000
 pp2["xp"] = 10000
-# 用必死场景：Lv1 直接打 6-3 的蛟魔王
-camp3 = Campaign(pp2, Rng(1), mode="farm", stage="6-3")
-camp3.run(3000)
+# 用必死场景：Lv1 刷东海，退回的仍是东海入口。
+camp3 = Campaign(pp2, Rng(1), mode="town")
+camp3.farm_region("EASTSEA")
+camp3.run(180)
 check("连续死亡 5 次触发暂停", camp3.paused is True,
       "死亡 %d 次 streak %d" % (camp3.deaths, camp3.death_streak))
 # 第 5 次死亡不能只喊损失不扣钱：单独构造一次确定性死亡
@@ -412,7 +413,8 @@ pz = make_player("C01", 1)
 pz["gold"] = 10000
 pz["xp"] = 0
 pz["alive"] = False
-cz = Campaign(pz, Rng(1), mode="farm", stage="1-1")
+cz = Campaign(pz, Rng(1), mode="town")
+cz.farm_region("MOUNTAIN")
 cz.death_streak = 4
 cz.on_death()
 check("第 5 次死亡也结算惩罚并复活",
@@ -425,10 +427,43 @@ camp3.resume()
 check("resume 清零连败", camp3.paused is False and camp3.death_streak == 0)
 
 # 通关要重置连败
-camp4 = Campaign(make_player("C01", 20), Rng(2), mode="farm", stage="1-1")
+camp4 = Campaign(make_player("C01", 20), Rng(2), mode="town")
+camp4.farm_region("MOUNTAIN")
 camp4.death_streak = 3
+for _ in range(2):
+    camp4.on_stage_clear()
+before_round_end = camp4.death_streak
 camp4.on_stage_clear()
-check("通关重置连败", camp4.death_streak == 0)
+check("整轮通过才重置刷图连败",
+      before_round_end == 3 and camp4.death_streak == 0 and camp4.stage == "1-1")
+
+retry_p = make_player()
+retry_p.update(char_id="push_retry", gold=1000, hp=0, alive=False, resource=72, realm=True)
+retry_camp = Campaign(retry_p, Rng(3), mode="push", stage="1-3")
+retry_camp.on_death()
+check("推图 1-3 阵亡后满状态从 1-1 第一波开始，立刻保存回退点",
+      retry_camp.stage == "1-1" and retry_camp.battle.monster["key"] == "shan_hou"
+      and retry_p["hp"] == retry_p["max_hp"] and retry_p["resource"] == 0
+      and not retry_p["realm"] and retry_p["gold"] == 950
+      and storage.load("push_retry")["stage"] == "1-1")
+streaks = []
+for _ in range(4):
+    retry_camp.on_stage_clear()
+    retry_camp.on_stage_clear()
+    streaks.append((retry_camp.stage, retry_camp.death_streak))
+    retry_p["alive"] = False
+    retry_camp.on_death()
+check("推图重打前两关不冲掉连败，第五死仍在区域入口暂停",
+      streaks == [("1-3", n) for n in range(1, 5)]
+      and retry_camp.stage == "1-1" and retry_camp.paused and retry_camp.deaths == 5)
+later = Campaign(make_player(), Rng(3), mode="push", stage="2-3")
+later.on_death()
+entry = later.stage
+for _ in range(3):
+    later.on_stage_clear()
+check("后续区域只退到本区入口；通过原失败关才清零",
+      entry == "2-1" and later.stage == "3-1" and later.death_streak == 0
+      and camp3.stage == "6-1")
 
 # ---------------------------------------------------------------- 17. 进阶与 lineage
 pa = make_player("C01", 10)
@@ -463,6 +498,7 @@ check("传说品质不再进阶",
 
 # ---------------------------------------------------------------- 18. 副本
 from zdzm.core.progress import auto_learn
+from zdzm.core import raid
 from zdzm.data import instances as I
 
 check("有龙宫与牛魔两个副本", set(I.INSTANCES) == {"dragon_old", "ox"})
@@ -501,12 +537,27 @@ check("主线副本每次从入口满血开局并重置战势",
 leave_battle_state(pd)
 cd.farm_region("MOUNTAIN")
 first_round = starts_fresh(pd)
+cd.on_stage_clear()
+leave_battle_state(pd)
+pd.update(hp=0, alive=False)
+cd.on_death()
+check("整区循环中途阵亡从第一波重来，失败不计通关",
+      cd.stage == "1-1" and cd.battle.monster["key"] == "shan_hou"
+      and starts_fresh(pd) and not pd.get("region_clears") and cd.death_streak == 1)
 for _ in cd.region_stages[:-1]:
     cd.on_stage_clear()
 leave_battle_state(pd)
 cd.on_stage_clear()
-check("整区循环每轮回入口都恢复初始生命和战势",
-      first_round and starts_fresh(pd) and cd.stage == "1-1")
+check("打完最后一关才结算整区轮次，并回入口重置状态与连败数",
+      first_round and starts_fresh(pd) and cd.stage == "1-1"
+      and pd["region_clears"] == {"MOUNTAIN": 1} and cd.death_streak == 0
+      and storage.load(pd["char_id"])["stage"] == "1-1")
+
+legacy = make_player()
+legacy.update(stage="1-3", mode="stage_loop", gold=123)
+storage.apply(legacy, dict(legacy))
+check("旧单关循环读档回城，角色数据保留，不恢复半轮",
+      legacy["mode"] == "town" and legacy["stage"] == "1-3" and legacy["gold"] == 123)
 
 # 副本通关发奖
 pc = make_player("C01", 15)
@@ -525,7 +576,7 @@ check("隐藏副本死亡重开恢复生命和战势，限时继续走",
       pc["alive"] and starts_fresh(pc) and camp5.instance_left() < left_before)
 camp5.on_instance_clear()
 check("龙宫首通不发法宝，固定一件具名史诗和两件随机装备",
-      not pc["artifacts_owned"] and pc["artifact"] is None and len(camp5.loot) == 3
+      not pc["artifacts"] and pc["active_artifact"] is None and len(camp5.loot) == 3
       and camp5.loot[0]["item"]["name"] == "青龙刀"
       and len(camp5.loot[0]["item"]["affixes"]) == 4
       and all("item_key" not in s["item"] for s in camp5.loot[1:]))
@@ -548,6 +599,56 @@ fixed, _ = drop.roll(pc, "HG_DROP_DRAGON_OLD", 12, fixed_rng,
                      fixed_first=(*A.DRAGON_PIECES[0], 3))
 check("具名掉落只替换第一件，其他两件与后续随机流不变",
       fixed[1:] == plain[1:] and fixed_rng.rand() == plain_rng.rand())
+
+tiger = named_loot[1]
+tiger_pool = {"matk", "crit", "lifesteal_pct", "dr_pct"}
+tiger_samples = [drop.make_item("HG_DROP_DRAGON_OLD", 12, Rng(seed), named=(*A.DRAGON_PIECES[1], 3))
+                 for seed in range(12)]
+check("白虎杖结算为史诗法杖，随机四条来自法系池",
+      tiger in pc["bag"] and tiger["main"] == "matk" and len(tiger["affixes"]) == 4
+      and {roll["stat"] for it in tiger_samples for roll in it["affixes"]} == tiger_pool)
+
+tiger_user = make_player("C01", 1)
+tiger_user["bag"] = [tiger]
+auto = gear.try_equip(tiger_user, tiger)
+direct = gear.equip(tiger_user, tiger, "weapon")
+check("破妄空槽也不能自动、强制或一键穿白虎杖，物品可留作合成",
+      auto == (False, None) and direct is None and not gear.equip_best(tiger_user)
+      and gear.best_slot(tiger_user, tiger)[0] is None
+      and not tiger_user["equipped"] and tiger_user["bag"] == [tiger]
+      and gear.targets_for({"cls": "C03"}, tiger) == ["weapon"])
+
+tiger_user["bag"].append(dict(tiger, instance_id="tiger_spare"))
+tiger_user.update(gold=650, materials={gear.MAT_ADVANCE: 2})
+forged_tiger = workshop.craft_dragon_gear(tiger_user, A.TIGER_STAFF_KEY, Rng(401))
+check("锻造龙纹白虎杖继承法攻和职业限制，抽五条法系词条",
+      forged_tiger and forged_tiger["main"] == "matk" and len(forged_tiger["affixes"]) == 5
+      and {roll["stat"] for roll in forged_tiger["affixes"]} <= tiger_pool
+      and gear.try_equip(tiger_user, forged_tiger) == (False, None)
+      and tiger_user["bag"] == [forged_tiger] and not tiger_user["equipped"])
+
+tiger_user.update(char_id="legacy_tiger", gold=1234)
+old_tiger = dict(tiger, main="atk", locked=True, plus=7, affixes=[
+    {"stat": "atk", "quality": 2, "value": 10}, {"stat": "aps_pct", "quality": 3, "value": 2.9},
+    {"stat": "atk", "quality": 0, "value": 5}, {"stat": "crit", "quality": 1, "value": 1.2},
+])
+tiger_user["equipped"]["weapon"] = old_tiger
+tiger_user["bag"] = [dict(forged_tiger, main="atk", affixes=old_tiger["affixes"]),
+                     *(dict(w, instance_id=f"filler_{i}") for i in range(gear.BAG_MAX - 1))]
+storage.save(tiger_user)
+storage.apply(tiger_user, storage.load("legacy_tiger"))
+recalc(tiger_user)
+storage.save(tiger_user)
+restored_tiger = storage.load("legacy_tiger")
+corrected = [
+    {"stat": "matk", "quality": 2, "value": 10}, {"stat": "dr_pct", "quality": 3, "value": 1.9},
+    {"stat": "matk", "quality": 0, "value": 5}, {"stat": "crit", "quality": 1, "value": 1.2},
+]
+check("旧白虎杖不补抽；误穿的保留强化、锁定和编号，满包也退回",
+      not restored_tiger["equipped"] and restored_tiger["gold"] == 1234 and tiger_user["atk"] == 48
+      and len(restored_tiger["bag"]) == gear.BAG_MAX + 1
+      and restored_tiger["bag"][-1] == dict(old_tiger, main="matk", affixes=corrected)
+      and restored_tiger["bag"][0] == dict(forged_tiger, affixes=corrected))
 
 for slot, piece in list(pc["equipped"].items()):
     if piece and piece.get("item_key"):
@@ -572,36 +673,36 @@ check("五件合成仅消耗各一件原件、对应材料和金币，锁件保�
       seal and seal["level"] == 1 and seal["element"] in "金木水火土" and 10 <= seal["growth"] <= 18
       and pc["gold"] == 28800 and pc["materials"][A.TIDE_DUST] == 17
       and [it["instance_id"] for it in pc["bag"] if it.get("item_key")] == ["spare_locked"]
-      and pc["artifact"] == A.TIDE_SEAL and pc["artifacts_owned"] == [A.TIDE_SEAL])
+      and pc["active_artifact"] == 0 and pc["artifacts"] == [{"key": A.TIDE_SEAL, "growth": seal}])
 
-promoted = all(workshop.upgrade_artifact(pc, A.TIDE_SEAL) for _ in range(8))
+promoted = all(workshop.upgrade_artifact(pc, 0) for _ in range(8))
 wallet_before = pc["gold"]
 check("前八级仅扣金币；9 升 10 缺高阶材料不会扣金币或升级",
-      promoted and pc["artifact_growth"][A.TIDE_SEAL]["level"] == 9
-      and workshop.upgrade_artifact(pc, A.TIDE_SEAL) is None and pc["gold"] == wallet_before
+      promoted and pc["artifacts"][0]["growth"]["level"] == 9
+      and workshop.upgrade_artifact(pc, 0) is None and pc["gold"] == wallet_before
       and pc["materials"][A.TIDE_DUST] == 17)
 refined = workshop.refine_tide_core(pc)
-grown = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
+grown = workshop.upgrade_artifact(pc, 0)
 check("五份灵尘炼为一个定纹，升级消耗定纹且不重抽相性和成长",
       refined and grown == dict(seal, level=10) and pc["materials"][A.TIDE_DUST] == 12
       and pc["materials"][A.TIDE_CORE] == 0 and wallet_before - pc["gold"] == 3220
-      and workshop.artifact_upgrade_quote(pc, A.TIDE_SEAL)[1][1][A.TIDE_CORE] == 2)
+      and workshop.artifact_upgrade_quote(pc, 0)[1][1][A.TIDE_CORE] == 2)
 storage.save(pc, camp5)
 from_save = make_player("C01", 15)
 storage.apply(from_save, storage.load(pc["char_id"]))
 recalc(from_save)
 check("已培养的法宝往返保持穿戴、成长与生效属性",
-      from_save["artifact_growth"] == {A.TIDE_SEAL: grown}
-      and from_save["artifact"] == A.TIDE_SEAL
+      from_save["artifacts"] == [{"key": A.TIDE_SEAL, "growth": grown}]
+      and from_save["active_artifact"] == 0
       and A.active_affinity(from_save) == A.active_affinity(pc))
 
 pc["materials"][A.TIDE_CORE] = 5
-at_eleven = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
-at_cap = workshop.upgrade_artifact(pc, A.TIDE_SEAL)
+at_eleven = workshop.upgrade_artifact(pc, 0)
+at_cap = workshop.upgrade_artifact(pc, 0)
 cap_gold = pc["gold"]
 check("高等级分别消耗 2、3 个定纹，到 Lv12 后不能继续扣费",
       at_eleven == dict(seal, level=11) and at_cap == dict(seal, level=12)
-      and workshop.upgrade_artifact(pc, A.TIDE_SEAL) is None
+      and workshop.upgrade_artifact(pc, 0) is None
       and pc["materials"][A.TIDE_CORE] == 0 and pc["gold"] == cap_gold)
 
 pc["bag"].extend(dict(piece, instance_id=uid) for uid in ("forge_a", "forge_b"))
@@ -615,11 +716,30 @@ check("两件同款原件和材料合成可穿戴的传说龙纹装备",
       and all(it["instance_id"] not in forged["source_instance_ids"] for it in pc["bag"])
       and pc["materials"][gear.MAT_ADVANCE] == 2 and pc["gold"] == gold_before_forge - 650)
 
+pc["bag"].extend(dict(it, instance_id=f"second_{n}", locked=False)
+                 for n, it in enumerate(named_loot))
+before_recraft = pc["gold"]
+second_seal = workshop.craft_seal(pc, Rng(1))
+check("重复合成每次扣料且独立掷相性，旧件和当前活动槽不变",
+      second_seal and second_seal != seal and second_seal["level"] == 1
+      and pc["gold"] == before_recraft - 1200 and pc["materials"][A.TIDE_DUST] == 4
+      and pc["active_artifact"] == 0 and pc["artifacts"] ==
+          [{"key": A.TIDE_SEAL, "growth": at_cap}, {"key": A.TIDE_SEAL, "growth": second_seal}])
+grown_second = workshop.upgrade_artifact(pc, 1)
+pc["active_artifact"] = 1
+storage.save(pc, camp5)
+storage.apply(from_save, storage.load(pc["char_id"]))
+recalc(from_save)
+check("同名件按各自编号培养、穿戴与读档，仍仅一槽生效",
+      grown_second == dict(second_seal, level=2) and from_save["active_artifact"] == 1
+      and [it["growth"] for it in from_save["artifacts"]] == [at_cap, grown_second]
+      and A.active_affinity(from_save) == A.affinity_bonus(grown_second))
+
 
 def artifact_attacks(element):
     p, battle = new_battle()
-    p["artifact"] = A.TIDE_SEAL
-    p["artifact_growth"][A.TIDE_SEAL] = {"level": 10, "element": element, "growth": 18}
+    p.update(active_artifact=0, artifacts=[
+        {"key": A.TIDE_SEAL, "growth": {"level": 10, "element": element, "growth": 18}}])
     p["resource"] = 55
     battle._do_normal(p)
     battle._resolve_skill(p, "C01_A01")
@@ -628,8 +748,8 @@ def artifact_attacks(element):
 
 metal, fire, earth = [make_player() for _ in range(3)]
 for p_element, element in zip((metal, fire, earth), "金火土"):
-    p_element["artifact"] = A.TIDE_SEAL
-    p_element["artifact_growth"][A.TIDE_SEAL] = {"level": 3, "element": element, "growth": 15}
+    p_element.update(active_artifact=0, artifacts=[
+        {"key": A.TIDE_SEAL, "growth": {"level": 3, "element": element, "growth": 15}}])
     recalc(p_element)
 wood_normal, wood_skill = artifact_attacks("木")
 water_normal, water_skill = artifact_attacks("水")
@@ -663,13 +783,13 @@ check("4 件套比 2 件套更强", ps3["max_hp"] > ps2["max_hp"],
 # 法宝效果（终端版偏离设计，见 data/artifacts.py 顶部说明）
 pt1 = make_player("C01", 10)
 pt2 = make_player("C01", 10)
-pt2["artifact"] = "ART_HG_TIDE_SEAL"
+pt2.update(active_artifact=0, artifacts=[{"key": A.TIDE_SEAL}])
 check("定潮玄印：生势 +15%", A.resource_gain_mult(pt2) == 1.15)
 check("定潮玄印：洞明阈值 -5", A.realm_threshold_delta(pt2) == -5)
 check("无装备法时生势倍率为 1", A.resource_gain_mult(pt1) == 1.0)
 
 pf = make_player("C01", 10)
-pf["artifact"] = "ART_HG_FLAME_CORE"
+pf.update(active_artifact=0, artifacts=[{"key": A.FLAME_CORE}])
 check("熔脉劫核：洞明伤害 +12%", A.realm_damage_mult(pf) == 1.12)
 check("熔脉劫核：耗势返还 5", A.cost_refund(pf) == 5)
 
@@ -677,10 +797,10 @@ check("熔脉劫核：耗势返还 5", A.cost_refund(pf) == 5)
 pb = make_player("C01", 20)
 auto_learn(pb)
 pb["char_id"] = "x"
-pb["artifact"] = "ART_HG_TIDE_SEAL"
+pb.update(active_artifact=0, artifacts=[{"key": A.TIDE_SEAL}])
 recalc(pb)
 pb["resource"] = 75
-camp7 = Campaign(pb, Rng(1), mode="farm", stage="5-3")
+camp7 = Campaign(pb, Rng(1), mode="town", stage="5-3")
 camp7.battle._check_realm()
 check("战势 75 即可进入洞明", pb["realm"] is True, "realm=%s" % pb["realm"])
 
@@ -688,11 +808,11 @@ check("战势 75 即可进入洞明", pb["realm"] is True, "realm=%s" % pb["real
 pc2 = make_player("C01", 20)
 auto_learn(pc2)
 pc2["char_id"] = "x"
-pc2["artifact"] = "ART_HG_FLAME_CORE"
+pc2.update(active_artifact=0, artifacts=[{"key": A.FLAME_CORE}])
 recalc(pc2)
 pc2["skills"]["C01_A02"] = 1
 pc2["resource"] = 100
-camp8 = Campaign(pc2, Rng(1), mode="farm", stage="5-3")
+camp8 = Campaign(pc2, Rng(1), mode="town", stage="5-3")
 camp8.battle._resolve_skill(pc2, "C01_A02")
 check("耗势 30 返还 5 → 净消耗 25", pc2["resource"] == 75,
       "resource=%s" % pc2["resource"])
@@ -710,7 +830,7 @@ check("破韧窗口 4 秒", MS2.BROKEN_DURATION == 4.0)
 pk = make_player("C01", 20)
 auto_learn(pk)
 pk["char_id"] = "x"
-camp9 = Campaign(pk, Rng(3), mode="farm", stage="1-1")
+camp9 = Campaign(pk, Rng(3), mode="town", stage="1-1")
 mk2 = camp9.battle.monster
 mk2["poise"] = 2.0
 camp9.battle._apply_poise(pk, mk2, 3.0, 100)
@@ -734,7 +854,7 @@ auto_learn(pm1)
 pm1["char_id"] = "x"
 pm1["passives"]["C01_P02"] = 5
 pm1["resource"] = 60
-campA = Campaign(pm1, Rng(1), mode="farm", stage="1-1")
+campA = Campaign(pm1, Rng(1), mode="town", stage="1-1")
 m1 = campA.battle.monster
 mult_mid = campA.battle._passive_dmg_mult(pm1, m1)
 pm1["resource"] = 0
@@ -747,7 +867,7 @@ ph = make_player("C01", 20)
 auto_learn(ph)
 ph["char_id"] = "x"
 ph["passives"]["C01_P03"] = 5
-campB = Campaign(ph, Rng(1), mode="farm", stage="1-1")
+campB = Campaign(ph, Rng(1), mode="town", stage="1-1")
 h0 = campB.battle._haste_mult(ph)
 ph["p03_until"] = 100.0
 campB.battle.tl.now = 1.0
@@ -758,7 +878,7 @@ check("P03 窗口内攻速提升", h1 > h0, "%.2f vs %.2f" % (h1, h0))
 pd = make_player("C01", 20)
 auto_learn(pd)
 pd["char_id"] = "x"
-campC = Campaign(pd, Rng(1), mode="farm", stage="1-1")
+campC = Campaign(pd, Rng(1), mode="town", stage="1-1")
 mk = campC.battle.monster
 pd["passives"]["C01_P08"] = 5
 pd["skills"]["C01_A05"] = 5
@@ -813,7 +933,7 @@ auto_spend(pq)
 pq["resource"] = 100
 pq["realm"] = True
 set_loadout(pq, ["C01_A01"])
-campD = Campaign(pq, Rng(1), mode="farm", stage="1-1")
+campD = Campaign(pq, Rng(1), mode="town", stage="1-1")
 picked = []
 for _ in range(20):
     pq["cd"] = {}
@@ -869,8 +989,6 @@ import json as _json
 pz = make_player("C01", 12)
 pz["char_id"] = "regress_char"
 pz["nickname"] = pz["name"] = "回归猴"
-pz["artifact"] = "ART_HG_TIDE_SEAL"
-pz["artifacts_owned"] = ["ART_HG_TIDE_SEAL"]
 pz["materials"] = {gear.MAT_ADVANCE: 5}
 pz["skills"]["C01_A02"] = 3
 pz["loadout"] = ["C01_A01", "C01_A02"]
@@ -885,19 +1003,28 @@ pz["titles"] = ["称号：山野初行"]
 campz = Campaign(pz, Rng(1), mode="push", stage="2-1")
 campz.enter_instance("dragon_old")
 pathz = storage.save(pz, campz)
+legacy = storage.load("regress_char")
+del legacy["artifacts"], legacy["active_artifact"]
+legacy.update(schema_version=3, artifact=A.TIDE_SEAL, artifacts_owned=[A.TIDE_SEAL])
+with open(pathz, "w", encoding="utf-8") as f:
+    _json.dump(legacy, f)
 dataz = storage.load("regress_char")
 check("副本中存档把 mode 归一化为 town", dataz["mode"] == "town",
       "mode=%s" % dataz.get("mode"))
 
-dataz.pop("artifact_growth", None)   # 模拟 v0.5.0 仅持久化拥有与穿戴的档案
 pz2 = make_player("C01", 1)
 storage.apply(pz2, dataz)
-check("读档恢复法宝", pz2.get("artifact") == "ART_HG_TIDE_SEAL")
+check("旧档恢复指定法宝到活动槽", A.active_item(pz2) == {"key": A.TIDE_SEAL})
 check("旧定潮玄印不用重刷，保持原有战势效果并可直接培养",
       A.resource_gain_mult(pz2) == 1.15 and A.realm_threshold_delta(pz2) == -5
-      and workshop.artifact_upgrade_quote(pz2, A.TIDE_SEAL) ==
+      and workshop.artifact_upgrade_quote(pz2, 0) ==
           ({"level": 2, "element": "水", "growth": 10}, (180, {})))
-check("读档恢复法宝列表", pz2.get("artifacts_owned") == ["ART_HG_TIDE_SEAL"])
+old_growth = {"level": 9, "element": "火", "growth": 17}
+storage.apply(pz2, dict(dataz, artifact_growth={A.TIDE_SEAL: old_growth}))
+recalc(pz2)
+check("旧档已培养法宝保留等级、相性、成长和实际加成",
+      pz2["artifacts"] == [{"key": A.TIDE_SEAL, "growth": old_growth}]
+      and pz2["active_artifact"] == 0 and A.active_affinity(pz2) == ("hp", 374))
 check("读档恢复材料", pz2.get("materials", {}).get(gear.MAT_ADVANCE) == 5)
 check("读档恢复装配", pz2.get("loadout") == ["C01_A01", "C01_A02"])
 check("读档恢复装配锁", pz2.get("loadout_locked") is True)
@@ -1070,13 +1197,86 @@ check("同关不同掉落池共用均值，百分比跨关不放大",
       and all(a == b for early, late in zip(early_rolls, late_rolls) for a, b in zip(early, late)
               if a["stat"] in ("crit", "aps_pct", "lifesteal_pct", "dr_pct")))
 
-ox_camp = Campaign(make_player("C01", 20), Rng(1), mode="town")
-ox_camp.enter_instance("ox")
-ox_camp.on_instance_clear()
-fixed_set = [it for it in ox_camp.p["equipped"].values() if it and it.get("set_key")]
-check("副本随机奖励出词条，首通固定套装不随机",
-      any(s["item"].get("affixes") for s in ox_camp.loot)
-      and fixed_set and all(not it.get("affixes") for it in fixed_set))
+class RaidRng(Rng):
+    def __init__(self, rare_hit=False):
+        super().__init__(73)
+        self.rare_hit = rare_hit
+        self.rare_rolls = 0
+
+    def chance(self, pct):
+        if pct == 8:
+            self.rare_rolls += 1
+            return self.rare_hit
+        return super().chance(pct)
+
+
+def win_ox(camp):
+    camp.enter_instance(I.OX_RAID)
+    camp.p["atk"] = 30000
+    camp.run(camp.t + 30)
+
+
+ox = make_player("C01", 20)
+ox.update(char_id="ox_economy", pity={"PITY_HG_COMMON": 7})
+ox_rng = RaidRng()
+ox_camp = Campaign(ox, ox_rng, mode="town")
+win_ox(ox_camp)
+fixed_set = [it for it in ox["equipped"].values() if it and it.get("set_key")]
+check("牛魔通关固定发经济包和首通四件套，无击杀折金或随机装备",
+      ox_camp.mode == "town" and ox["gold"] == 120 and ox["raid_marks"] == 1
+      and ox["materials"] == {gear.MAT_ADVANCE: 2} and not ox_camp.loot
+      and len(fixed_set) == 4 and all(not it.get("affixes") for it in fixed_set))
+ox_camp.enter_instance(I.OX_RAID)
+ox_camp.on_kill(make_monster("niu_ren"))
+ox.update(alive=False, hp=0)
+ox_camp.on_death()
+returned_on_death = ox_camp.mode == "town"
+ox_camp.enter_instance(I.OX_RAID)
+ox_camp.instance_limit = 0.01
+ox_camp.run(ox_camp.t + 1)
+check("牛魔死亡、超时均不发奖或计保底，只结算死亡损失",
+      returned_on_death and ox_camp.mode == "town" and ox["gold"] == 114
+      and ox["raid_marks"] == 1 and ox["materials"] == {gear.MAT_ADVANCE: 2}
+      and len(ox["ox_receipts"]) == 1 and ox["pity"][raid.PITY_POOL] == 1 and ox_rng.rare_rolls == 1)
+
+for _ in range(4):
+    win_ox(ox_camp)
+ox_loaded = make_player()
+storage.apply(ox_loaded, storage.load("ox_economy"))
+after_reload_rng = RaidRng()
+ox_camp = Campaign(ox_loaded, after_reload_rng, mode="town")
+win_ox(ox_camp)
+sixth_award = ox_loaded["ox_receipts"][-1]
+check("牛魔独立保底读档延续，五次 8% 未中后第六次不用再掷",
+      ox_rng.rare_rolls == 5 and after_reload_rng.rare_rolls == 0
+      and sixth_award["run"] == 6 and sixth_award["forced"] and sixth_award["pity_before"] == 5
+      and ox_loaded["pity"] == {raid.PITY_POOL: 0, "PITY_HG_COMMON": 7}
+      and ox_loaded["artifacts"] == [{"key": A.FLAME_CORE}])
+after_reload_rng.rare_hit = True
+before_repeat = ox_loaded["raid_marks"]
+win_ox(ox_camp)
+ox_camp.on_instance_clear()       # 已经退出同一局，不能二次结算。
+paid_repeat = storage.load("ox_economy")
+check("再次掷中劫核折 3 代币，固定包照发，同一次通关不重复结算",
+      paid_repeat["raid_marks"] == before_repeat + 4 and paid_repeat["instance_counts"][I.OX_RAID] == 7
+      and paid_repeat["artifacts"] == [{"key": A.FLAME_CORE}]
+      and paid_repeat["ox_receipts"][-1]["rare"] == "duplicate")
+
+cap_ox = make_player("C01", 20)
+cap_ox.update(gold=980, raid_marks=99999, bag=[fixed_set[0]], pity={raid.PITY_POOL: 5},
+              artifacts=[{"key": A.FLAME_CORE}])
+cap_camp = Campaign(cap_ox, RaidRng(), mode="town")
+win_ox(cap_camp)
+check("达到上限整包不发，保留重复套装首通资格和劫核保底",
+      cap_ox["gold"] == 980 and not cap_ox["materials"] and cap_ox["raid_marks"] == 99999
+      and not cap_ox["instance_clears"] and cap_ox["pity"][raid.PITY_POOL] == 5
+      and cap_ox["ox_receipts"][-1]["first_clear"] == cap_ox["ox_receipts"][-1]["rare"] == "cap")
+cap_ox["raid_marks"] = 99990
+win_ox(cap_camp)
+check("已有镇守的首通折 2 代币，退出上限后按原保底正常兑换劫核",
+      cap_ox["raid_marks"] == 99996 and cap_ox["instance_clears"] == [I.OX_RAID]
+      and cap_ox["bag"] == [fixed_set[0]] and not cap_ox["equipped"]
+      and cap_ox["pity"][raid.PITY_POOL] == 0)
 
 affix_weapon = dict(w, quality=3, plus=5, affixes=[
     {"stat": "atk", "quality": 2, "value": 5}, {"stat": "atk", "quality": 0, "value": 3},
@@ -1174,7 +1374,7 @@ recalc(migrated)
 storage.save(migrated)
 updated_save = storage.load("affix_v2")
 check("旧版背包与穿戴词条原样迁移，不补抽",
-      updated_save["schema_version"] == 3 and migrated["atk"] == 93
+      updated_save["schema_version"] == 4 and migrated["atk"] == 93
       and updated_save["equipped"]["weapon"]["affixes"] == [
           {"stat": "atk", "quality": 2, "value": 5}, {"stat": "aps_pct", "quality": 3, "value": 3.0},
       ]

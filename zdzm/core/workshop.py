@@ -42,7 +42,7 @@ def _pay(p, cost):
 
 
 def craft_seal(p, rng):
-    if A.TIDE_SEAL in p["artifacts_owned"] or not can_pay(p, SEAL_COST):
+    if not can_pay(p, SEAL_COST):
         return None
     pieces = dragon_inputs(p)
     if len(pieces) != len(A.DRAGON_PIECES):
@@ -51,18 +51,17 @@ def craft_seal(p, rng):
     for stack in pieces.values():
         p["bag"].remove(stack[0])
     _pay(p, SEAL_COST)
-    p["artifact_growth"][A.TIDE_SEAL] = growth
-    p["artifacts_owned"].append(A.TIDE_SEAL)
-    if p["artifact"] is None:
-        p["artifact"] = A.TIDE_SEAL
+    p["artifacts"].append({"key": A.TIDE_SEAL, "growth": growth})
+    if p["active_artifact"] is None:
+        p["active_artifact"] = len(p["artifacts"]) - 1
         recalc(p)
     return growth
 
 
-def artifact_upgrade_quote(p, key):
-    if key not in p["artifacts_owned"]:
+def artifact_upgrade_quote(p, index):
+    if not 0 <= index < len(p["artifacts"]) or p["artifacts"][index]["key"] != A.TIDE_SEAL:
         return None
-    growth = p["artifact_growth"].get(key) or {"level": 1, "element": "水", "growth": 10}
+    growth = p["artifacts"][index].get("growth") or {"level": 1, "element": "水", "growth": 10}
     level = growth["level"]
     if level >= A.MAX_LEVEL:
         return None
@@ -71,14 +70,14 @@ def artifact_upgrade_quote(p, key):
     return dict(growth, level=level + 1), cost
 
 
-def upgrade_artifact(p, key):
-    quote = artifact_upgrade_quote(p, key)
+def upgrade_artifact(p, index):
+    quote = artifact_upgrade_quote(p, index)
     if not quote or not can_pay(p, quote[1]):
         return None
     growth, cost = quote
     _pay(p, cost)
-    p["artifact_growth"][key] = growth
-    if p["artifact"] == key:
+    p["artifacts"][index]["growth"] = growth
+    if p["active_artifact"] == index:
         recalc(p)
     return growth
 

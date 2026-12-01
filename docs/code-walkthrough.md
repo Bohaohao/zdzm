@@ -147,13 +147,11 @@ on_kill → drop.roll 产出 settlement（四字段：品质/稀有资格/保底
 
 | 分支 | 条件 | 去处 | 结果 |
 |---|---|---|---|
-| 清关 | `battle.cleared` | `campaign.py:301` `on_stage_clear` | push 推下一关 / farm 重开 / 篇章末转城镇 |
-| 死亡 | `not p["alive"]` | `campaign.py:442` `on_death` | 扣 5% 金与经验 → 复活；连死 5 次暂停 |
+| 清关 | `battle.cleared` | `Campaign.on_stage_clear` | 推下一关；farm 打完本区末关才开下一轮；篇章末回城 |
+| 死亡 | `not p["alive"]` | `Campaign.on_death` | 扣 5% 金与经验；push / farm 从本区入口重打，五次未能推进则暂停 |
 | 超时 | 副本且 `now - t0 >= limit` | `campaign.py:396` `on_instance_fail` | 判失败、清 `instance`、回城镇 |
 
-`on_stage_clear` 是最长的一个（301–356），因为它要判断四件事：
-是否首通（发奖励）、是否篇章末（转城镇）、当前是 push 还是 farm（决定去下一关还是重开）、
-要不要落盘（`save_now`）。
+`on_stage_clear` 根据模式决定推进到下一关、从区域入口重开或结束挑战，再以 `save_now` 保存结果。
 
 > 这里有个历史坑：早期版本"篇章末自动转 farm"，被判定为系统替玩家做决定，已改成**停在城镇**。
 > DESIGN §13.4 第 24 条专门写了这条，别改回去。
@@ -181,7 +179,7 @@ storage.load(char_id)               storage.py:91
 **两条铁律**（DESIGN §13.2）：
 
 1. 新增玩家字段 → `PERSIST` 和 `DEFAULTS` **两处都要加**，只加一处就是"这次有、下次没"。
-2. 运行态不落盘。`SAFE_MODES` 只允许 `push/farm/stage_loop/town`，`instance`/`region` 读档时归一化成 `town`。
+2. 运行态不落盘。`SAFE_MODES` 只恢复 `push`、`town`；整区循环、旧单关循环、主线副本和隐藏副本均归一化成 `town`。
    所以副本打到一半退出，重开在城镇——这是设计。
 
 `save_now` 的调用点很密（`grep -n "save_now()" zdzm/`，二十多处），原则是

@@ -41,7 +41,7 @@ def check(name, ok, detail=""):
 
 
 class VTerm:
-    def __init__(self, rows=ROWS, cols=COLS, color_term=None):
+    def __init__(self, rows=ROWS, cols=COLS, color_term=None, speed=1):
         self.rows_n, self.cols_n = rows, cols
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream()
@@ -50,6 +50,8 @@ class VTerm:
         if self.pid == 0:
             os.chdir(ROOT)
             args = ["python3", "-m", "zdzm"]
+            if speed != 1:
+                args += ["--speed", str(speed)]
             if color_term is None:
                 args.append("--no-color")
             else:
@@ -111,6 +113,7 @@ def check_help(t, size):
           and any("skills / sk" in r and "d 降级" in r for r in output)
           and any("npc" in r and "多宝道人／太上乾坤炉" in r for r in output)
           and any("artifact / art" in r and "u 快捷升级" in r for r in output)
+          and any("farm 1" in r and "整区循环；farm 1-3 也从 1-1 开始" in r for r in output)
           and not any("物品" in r or "wearbest" in r or "advance 武器" in r for r in output)
           and any("setting" in r and "切换朴素／色彩模式" in r for r in output)
           and any("强化、升阶、合成与法宝升级均确认后才扣费" in r for r in screen))
@@ -470,7 +473,7 @@ for width, height in ((100, 30), (60, 26)):
     default_text = (t.fg_at("测试好", after="│ ") == "default"
                     and t.fg_at("攻速 +1.2%", after="[普通] ") == "default")
     t.send(b"q", 0.25)
-    plain_log = t.send(b"farm 1-1\r", 1.5)
+    plain_log = t.send(b"farm 1\r", 1.5)
     check(size + "选择朴素后装备、战斗日志与底栏不再发颜色码",
           default_text and not re.search(rb"\x1b\[[0-9;]*m", plain_bag + plain_log)
           and any("生命" in r for r in t.rows()[-2:]))
@@ -492,7 +495,7 @@ for width, height in ((100, 30), (60, 26)):
     t.close()
 
 print("=== 屏幕级：NPC、法宝合成与乾坤炉 ===")
-from zdzm.core import drop, gear, workshop
+from zdzm.core import drop, gear, raid, workshop
 from zdzm.core.rng import Rng
 from zdzm.data import artifacts as A
 
@@ -501,6 +504,8 @@ for width, height in ((100, 30), (60, 26)):
     size = "%d×%d " % (width, height)
     p = make_player("C01", 15)
     p.update(char_id="workshop", gold=60000, materials={A.TIDE_DUST: 20, gear.MAT_ADVANCE: 8})
+    old_seal = {"key": A.TIDE_SEAL, "growth": {"element": "火", "level": 4, "growth": 16}}
+    p.update(artifacts=[old_seal], active_artifact=0)
     rng = Rng(402)
     parts = [drop.make_item("HG_DROP_DRAGON_OLD", 12, rng, named=(*piece, 3))
              for piece in (*A.DRAGON_PIECES, A.DRAGON_PIECES[0], A.DRAGON_PIECES[0])]
@@ -534,16 +539,23 @@ for width, height in ((100, 30), (60, 26)):
           and "金币：需 1200" in recipe and "法宝灵尘：需 8" in recipe
           and "已取消" in "\n".join(t.rows()) and canceled["gold"] == 60000
           and canceled["materials"][A.TIDE_DUST] == 20
-          and not canceled["artifacts_owned"] and len(canceled["bag"]) == len(parts))
-    drive(enter, b"y", down, enter, enter, b"y", b"q", b"q")
-    art = drive(b"art\r")
+          and canceled["artifacts"] == [old_seal] and len(canceled["bag"]) == len(parts))
+    drive(enter, b"y", down, enter, down, enter, b"y", b"q", b"q")
+    art = drive(b"art\r", down)
     up = drive(b"u")
     after = drive(b"y")
     check(size + "多宝升级和 art 的 u 使用同一份法宝等级、相性和费用",
           "品阶：传说" in art and "Lv2/12" in art and " u 升级" in art
+          and "● [0] 定潮玄印 火相 Lv4 1.6" in art and "○ [1] 定潮玄印" in art
           and "Lv2 → Lv3" in up and "金币：需 225" in up
           and "Lv3/12" in after and "成长" in after)
-    furnace = drive(b"q", b"npc\r", down, enter)
+    drive(enter)
+    swapped = storage.load("workshop")
+    direct = drive(b"q", b"art 0\r")
+    check(size + "重复合成保留旧件，编号切换和升级精确作用于独立实例",
+          swapped["active_artifact"] == 1 and swapped["artifacts"][0] == old_seal
+          and swapped["artifacts"][1]["growth"]["level"] == 3 and "已切换到 [0]" in direct)
+    furnace = drive(b"npc\r", down, enter)
     equip_ops = drive(enter)
     drive(enter, enter, b"y", down, enter, enter, b"y", b"3", enter, b"y", b"q")
     materials = drive(down, enter)
@@ -564,6 +576,45 @@ for width, height in ((100, 30), (60, 26)):
     check(size + "NPC 与法宝菜单不折行，返回提示符无残留",
           not overflow and any(r.rstrip().endswith(">") for r in screen)
           and not any("◆ NPC 列表" in r or "法宝详情" in r for r in screen), overflow[:1])
+    t.close()
+
+print("=== 屏幕级：推图重开和牛魔奖励 ===")
+for width, height in ((100, 30), (60, 26)):
+    size = "%d×%d " % (width, height)
+    p = make_player()
+    p.update(char_id="push_screen", stage="6-3", mode="push")
+    storage.save(p)
+    t = VTerm(rows=height, cols=width, speed=32)
+    t.send(b"1\r", 0.3)
+    output = t.send(b"push\r", 1.8).decode("utf-8", "replace")
+    t.send(b"\x03", 0.28)
+    check(size + "死亡日志报出失败关和回退关，回到区域入口",
+          "返回区域入口 6-1（失败于 6-3）" in output
+          and storage.load("push_screen")["stage"] == "6-1"
+          and any(line.rstrip().endswith(">") for line in t.rows()))
+    t.close()
+
+    p = make_player("C01", 20)
+    p.update(char_id="ox_screen", pity={raid.PITY_POOL: 5})
+    p["equipped"]["weapon"] = mkitem("ox_weapon", "测试武器", 4, 30000)
+    storage.save(p)
+    t = VTerm(rows=height, cols=width, speed=32)
+    t.send(b"1\r", 0.3)
+    t.send(b"enter\r", 0.2)
+    for key in (b"\r", b"2", b"2"):
+        t.send(key, 0.2)
+    t.feed(1.2)
+    award = "\n".join(t.rows())
+    t.send(b"art\r", 0.2)
+    screen = "\n".join(t.rows())
+    t.send(b"\r", 0.2)
+    worn = storage.load("ox_screen")
+    check(size + "牛魔结算完整显示固定包和保底，劫核可在法宝页穿戴",
+          all(s in award for s in ("金币 +120", "进阶材料 +2", "团队本代币 +1", "保底获得：熔脉劫核"))
+          and "熔脉劫核" in screen and "暂不可培养" in screen and "洞明伤害 +12%" in screen
+          and worn["raid_marks"] == 1 and worn["active_artifact"] == 0
+          and worn["artifacts"] == [{"key": A.FLAME_CORE}])
+    t.send(b"q", 0.2)
     t.close()
 
 print("=== 屏幕级：背包分解 ===")
@@ -622,8 +673,61 @@ for width, height in ((100, 30), (60, 26)):
           and "确认分解" not in notice and not overflow
           and any(ln.rstrip().endswith(">") for ln in screen)
           and not any("◆ 背包" in ln for ln in screen), overflow[:1])
-    check_help(t, size)
     t.close()
+
+print("=== 屏幕级：farm 只刷整区 ===")
+for width, height in ((100, 30), (60, 26)):
+    p = make_player("C01", 20)
+    p.update(char_id="farm_screen", stage="2-3", mode="town")
+    p["equipped"]["weapon"] = mkitem("farm_weapon", "测试武器", 4, 30000)
+    storage.save(p)
+    t = VTerm(rows=height, cols=width, speed=32)
+    t.send(b"1\r", 0.3)
+    invalid = t.send(b"farm 1-9\r", 0.2).decode("utf-8", "replace")
+    output = t.send(b"farm 1-3\r", 2.7).decode("utf-8", "replace")
+    t.send(b"\x03", 0.27)
+    saved = storage.load("farm_screen")
+    route = [output.find(s) for s in ("1-1 → 1-3", "下一阶段 1-2", "下一阶段 1-3", "3 阶段全部完成")]
+    check(f"{width}×{height} farm 1-3 从 1-1 打完三关才计一轮，非法关卡不开始战斗",
+          "无法识别区域或关卡：1-9" in invalid
+          and 0 <= route[0] < route[1] < route[2] < route[3]
+          and any(line.rstrip().endswith(">") for line in t.rows())
+          and saved["region_clears"].get("MOUNTAIN", 0) >= 1, route)
+    check_help(t, f"{width}×{height} ")
+    t.close()
+
+print("=== 屏幕级：白虎杖职业限制 ===")
+for width, height in ((100, 30), (60, 26)):
+    p = make_player("C01", 12)
+    p.update(char_id="staff_screen", mode="town")
+    p["equipped"]["weapon"] = mkitem("monkey_weapon", "在用长兵", 0, 10)
+    staff = drop.make_item("HG_DROP_DRAGON_OLD", 12, Rng(23), named=(*A.DRAGON_PIECES[1], 3))
+    staff["affixes"][0] = {"stat": "matk", "quality": 2, "value": 12}
+    p["bag"] = [staff]
+    storage.save(p)
+    t = VTerm(rows=height, cols=width)
+    t.send(b"1\r", 0.3)
+    t.send(b"b\r", 0.25)
+    selected, worn = comparison_text(t.rows())
+    t.send(b"jjj", 0.25)
+    affixes, _ = comparison_text(t.rows())
+    blocked = t.send(b"\r", 0.25).decode("utf-8", "replace")
+    best = t.send(b"w", 0.25).decode("utf-8", "replace")
+    t.send(b"q", 0.2)
+    command = t.send(b"equip 0\r", 0.25).decode("utf-8", "replace")
+    t.send(b"wearbest\r", 0.25)
+    t.send(b"g\r", 0.25)
+    gear_rows = "\n".join(t.rows())
+    t.send(b"q", 0.2)
+    t.close()
+    saved = storage.load("staff_screen")
+    check(f"{width}×{height} 白虎杖显示法攻、专属和当前武器，破妄无法换上",
+          "仅持明可穿戴" in selected and "法术攻击 +" in selected
+          and "在用长兵" in worn and "[稀有] 法术攻击 +12" in affixes
+          and "仅持明可穿戴" in blocked and "仅持明可穿戴" in command
+          and "没有更好的装备" in best and "在用长兵" in gear_rows
+          and saved["equipped"]["weapon"]["instance_id"] == "monkey_weapon"
+          and saved["bag"] == [staff])
 
 print()
 print("=" * 60)

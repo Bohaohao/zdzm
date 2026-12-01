@@ -63,10 +63,11 @@ def make_player(cls_key="C01", level=1, actor_id="p1", nickname=""):
         "xp": 0,
 
         # 法宝与进度
-        "artifact": None,
-        "artifacts_owned": [],
-        "artifact_growth": {},         # {法宝键: 等级、相性、成长率}
+        "active_artifact": None,        # 下标；法宝只追加，不重新编号
+        "artifacts": [],                # [{key, growth?}]
         "materials": {},
+        "raid_marks": 0,
+        "ox_receipts": [],
         "common": {},                   # 通用被动 {key: level}
         "unlocked": [],
         "instance_clears": [],

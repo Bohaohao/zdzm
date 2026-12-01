@@ -4,12 +4,13 @@
 push 规则（docs/DESIGN.md §6.3）：
   1. 从当前关逐关推进
   2. 清完全部波次才算通过
-  3. 死亡 = 本次挑战失败，回营地，重试本关
+  3. 死亡 = 本轮失败，从本区入口重试
   4. 不做战力评估、不自动降级
   5. 到 6-4（花果山篇末）停下并给篇章结算，不再无限循环
 
-存档只允许 push / farm / stage_loop / town 四种模式；
-region / region_loop / instance 都是运行态，落盘时归一化为 town。
+farm 始终从区域入口循环至末关；中途死亡重开整轮。
+
+运行中的区域、整区循环或隐藏副本落盘时归一化为城镇，不恢复中途进度。
 """
 import time
 
@@ -18,6 +19,7 @@ from zdzm.core.ai import Ai
 from zdzm.core import state as S
 from zdzm.core import drop
 from zdzm.core import gear
+from zdzm.core import raid
 from zdzm.core import collect as COL
 from zdzm.core import storage
 from zdzm.core.rng import Rng
@@ -54,6 +56,7 @@ class Campaign:
         self.cleared = []
         self.deaths = 0
         self.death_streak = 0
+        self.push_retry_stage = None
         self.paused = False
         self.battle = None
         self.loot = []
@@ -97,16 +100,6 @@ class Campaign:
         self.mode = "region_loop"
         self.resume()
         self._start_dungeon_battle()
-        return True
-
-    def farm_stage(self, stage_key):
-        """循环刷单关。"""
-        if stage_key not in Z.STAGES:
-            return False
-        self.stage = stage_key
-        self.mode = "stage_loop"
-        self.resume()
-        self.new_battle()
         return True
 
     def region_progress(self):
@@ -216,6 +209,12 @@ class Campaign:
             bk[mon["key"]] = bk.get(mon["key"], 0) + 1
         self.check_collect()
 
+        # 牛魔没有逐怪奖励来源；整轮胜利才发 economy-v2 通关包。
+        if self.mode == "instance" and self.instance == I.OX_RAID:
+            if self.log_kill:
+                self.log_kill(dict(mon, xp=0), 0, ())
+            return
+
         gold = self.rng.randint(*mon.get("gold", (0, 0)))
         self.p["gold"] = self.p.get("gold", 0) + gold
         self.gain_xp(mon.get("xp", 0))
@@ -307,7 +306,10 @@ class Campaign:
             self.on_instance_clear()
             return
         self._mark_cleared(self.stage)
-        self.death_streak = 0          # 只有通关才重置连败
+        if (self.mode != "region_loop"
+                and (self.mode != "push" or self.push_retry_stage in (None, self.stage))):
+            self.death_streak = 0
+            self.push_retry_stage = None
         self.check_collect()
 
         if self.mode in ("region", "region_loop"):
@@ -316,7 +318,6 @@ class Campaign:
                 rk = self.region
                 self.p.setdefault("region_clears", {})
                 self.p["region_clears"][rk] = self.p["region_clears"].get(rk, 0) + 1
-                self.save_now()
                 self.say("region_clear", region=rk,
                          name=Z.REGIONS_BY_KEY[rk]["name"],
                          stages=len(self.region_stages))
@@ -324,9 +325,12 @@ class Campaign:
                 if self.mode == "region_loop":
                     self.region_idx = 0
                     self.stage = self.region_stages[0]
+                    self.death_streak = 0
                     self._start_dungeon_battle()
+                    self.save_now()
                     return
                 self.mode = "town"
+                self.save_now()
                 return
             prev = self.stage
             self.stage = self.region_stages[self.region_idx]
@@ -338,12 +342,6 @@ class Campaign:
             return
 
         self.say("stage_clear", stage=self.stage, mode=self.mode)
-
-        if self.mode in ("farm", "stage_loop"):
-            self.t = self.battle.tl.now + RETRY_DELAY
-            self.new_battle()
-            self.save_now()
-            return
 
         nxt = Z.next_key(self.stage)
         self.t = self.battle.tl.now + RETRY_DELAY
@@ -359,6 +357,8 @@ class Campaign:
         self.save_now()              # 通关即落盘（含篇章末停在城镇）
 
     def on_instance_clear(self):
+        if self.mode != "instance":
+            return
         key = self.instance
         inst = I.get(key) if key else None
         if inst is None:
@@ -367,42 +367,55 @@ class Campaign:
             return
 
         elapsed = max(0.0, self.battle.tl.now - self.instance_t0)
+        if key == I.OX_RAID:
+            if elapsed >= self.instance_limit:
+                self.on_instance_fail()
+                return
+            if not (self.battle.cleared and self.battle.kills and self.p["alive"]):
+                self.on_instance_fail("unqualified")
+                return
         ic = self.p.setdefault("instance_counts", {})
         runs = ic.get(key, 0)
-        cycle = inst.get("equipment_cycle")
-        named = (*cycle[runs % len(cycle)], 3) if cycle else None
-        settlements, receipts = drop.roll(
-            self.p, inst["pool"], inst["level"], self.rng, fixed_first=named)
-        for s2 in settlements:
-            it = s2["item"]
-            it["src"] = inst["name"]
-            ok, old = gear.try_equip(self.p, it)
-            if ok:
-                if old:
-                    self.put_bag(old, persist=False)
-                s2["equipped"] = True
-            else:
-                self.put_bag(it, persist=False)
-        self.receipts.extend(receipts)
-        self.loot.extend(settlements)
+        award = None
+        if key == I.OX_RAID:
+            award = raid.settle(self.p, inst, runs + 1, self.rng)
+            first = award["first_clear"] in ("granted", "duplicate")
+            settlements = []
+            if award["first_clear"] == "granted":
+                self.grant_first_clear(inst)
+        else:
+            cycle = inst.get("equipment_cycle")
+            named = (*cycle[runs % len(cycle)], 3) if cycle else None
+            settlements, receipts = drop.roll(
+                self.p, inst["pool"], inst["level"], self.rng, fixed_first=named)
+            for s2 in settlements:
+                it = s2["item"]
+                it["src"] = inst["name"]
+                ok, old = gear.try_equip(self.p, it)
+                if ok:
+                    if old:
+                        self.put_bag(old, persist=False)
+                    s2["equipped"] = True
+                else:
+                    self.put_bag(it, persist=False)
+            self.receipts.extend(receipts)
+            self.loot.extend(settlements)
+            first = key not in self.p["instance_clears"]
+            if first:
+                self.p["instance_clears"].append(key)
         ic[key] = runs + 1
         materials = inst.get("clear_materials", {})
         wallet = self.p["materials"]
         for mat, amount in materials.items():
             wallet[mat] = wallet.get(mat, 0) + amount
-        first = key not in self.p.get("instance_clears", [])
-        if first:
-            self.p.setdefault("instance_clears", []).append(key)
-            self.grant_first_clear(inst)
         self.check_collect()
-        self.say("instance_clear", name=inst["name"], first=first,
-                 reward=inst.get("first_clear_reward"),
-                 time=elapsed, limit=self.instance_limit,
-                 loot=settlements, materials=materials, key=key)
-        self.mode = "town"          # 出副本，等玩家决定下一步
+        self.mode = "town"
         self.instance = None
         self.t = self.battle.tl.now + 2.0
-        self.save_now()             # 装备、材料和通关次数同次落盘。
+        self.save_now()             # 奖励、保底、收据和通关次数同次落盘。
+        self.say("instance_clear", name=inst["name"], first=first,
+                 time=elapsed, limit=self.instance_limit,
+                 loot=settlements, materials=materials, key=key, raid=award)
 
     def on_instance_fail(self, reason="timeout"):
         inst = I.get(self.instance) if self.instance else None
@@ -448,8 +461,12 @@ class Campaign:
         xp_before = p.get("xp", 0)
         lost_gold = int(gold_before * DEATH_GOLD_LOSS)
         lost_xp = int(xp_before * DEATH_XP_LOSS)
+        is_raid = in_inst and self.instance == I.OX_RAID
+        retry = Z.entry_of(Z.region_of(self.stage)) if self.mode == "push" else None
+        if self.mode == "region_loop":
+            retry = self.region_stages[0]
         self.say("death", stage=self.stage, level=p["level"],
-                 streak=self.death_streak, instance=in_inst,
+                 streak=self.death_streak, instance=in_inst, raid=is_raid, retry=retry,
                  gold=lost_gold, xp=lost_xp, gold_left=gold_before - lost_gold)
 
         # 先结算惩罚与复活，再判断是否暂停：
@@ -463,6 +480,17 @@ class Campaign:
         p["p05_meter"] = 0
         p["dr_buff"] = None
         p["next_heal_at"] = 0
+        if is_raid:
+            self.on_instance_fail("death")
+            return
+        if retry is not None:
+            if self.mode == "region_loop":
+                self.region_idx = 0
+                p["combo"] = 0
+            elif self.push_retry_stage is None:
+                # 推图重打前置关不抵消这次失败。
+                self.push_retry_stage = self.stage
+            self.stage = retry
         if in_inst:
             # 副本内死亡 = 副本从第一波重来（限时继续走）
             self.wave = 0
@@ -482,6 +510,7 @@ class Campaign:
         """玩家手动恢复：清空连败、解除暂停。"""
         self.paused = False
         self.death_streak = 0
+        self.push_retry_stage = None
 
     def run(self, until):
         while self.t < until and not self.paused and self.mode != "town":

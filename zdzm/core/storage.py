@@ -4,7 +4,7 @@
 设计约束（2026-11-30 重做）：
   1. PERSIST 是**唯一**的持久化清单，新增系统必须登记，缺一个就是丢档
   2. 运行态（副本进度、区域进度、战斗态）一律不落盘：
-     存档只允许 push / farm / stage_loop / town 四种模式，其余归一化为 town
+     只恢复 push / town；旧单关循环和其他运行态归一化为 town
   3. 读档遇到不认识的字段不报错；遇到坏 JSON 抛 SaveError，由 UI 给提示
   4. name 与 nickname 必须同时恢复，否则战斗日志会退回职业名
 """
@@ -13,8 +13,10 @@ import os
 import time
 import uuid
 
+from zdzm.core import drop, gear
+
 SAVE_DIR = os.path.join(os.path.expanduser("~"), ".zdzm")
-SCHEMA = 3
+SCHEMA = 4
 
 # 与战斗无关、需要跨会话保留的字段
 PERSIST = [
@@ -22,7 +24,7 @@ PERSIST = [
     "skills", "passives", "loadout", "loadout_locked", "skill_points",
     "common",                                # 通用被动等级
     "equipped", "bag", "bag_seen", "pity", "materials",
-    "artifact", "artifacts_owned", "artifact_growth",
+    "active_artifact", "artifacts", "raid_marks", "ox_receipts",
     "chapter_unlocks", "route_completion",
     "cleared", "region_clears", "instance_clears", "instance_counts",
     "kill_region", "boss_kills",
@@ -30,17 +32,18 @@ PERSIST = [
     "stage", "mode",
 ]
 
-# 老存档缺字段时的兜底（只补可变容器，别补标量，避免覆盖默认推导）
+# 老存档缺字段时，只补空状态和零余额。
 DEFAULTS = {
     "skills": {}, "passives": {}, "loadout": [], "loadout_locked": False,
     "common": {}, "equipped": {}, "bag": [], "pity": {}, "materials": {},
-    "artifacts_owned": [], "artifact_growth": {}, "cleared": [], "region_clears": {},
+    "active_artifact": None, "artifacts": [], "raid_marks": 0, "ox_receipts": [],
+    "cleared": [], "region_clears": {},
     "instance_clears": [], "instance_counts": {}, "kill_region": {},
     "boss_kills": {}, "collect": {}, "collect_done": [], "titles": [],
 }
 
-# 只有这四种可以安全恢复；副本 / 区域中途存档一律回城
-SAFE_MODES = ("push", "farm", "stage_loop", "town")
+# 不恢复副本或刷图的半轮状态。
+SAFE_MODES = ("push", "town")
 
 
 class SaveError(Exception):
@@ -84,9 +87,11 @@ def serialize(p, campaign=None):
             d[k] = p[k]
     if campaign is not None:
         d["stage"] = campaign.stage
-        d["mode"] = normalize_mode(campaign.mode)
+        d["mode"] = campaign.mode
         d["cleared"] = sorted(set((p.get("cleared") or []) + (campaign.cleared or [])))
         d["deaths"] = campaign.deaths
+    if "mode" in d:
+        d["mode"] = normalize_mode(d["mode"])
     # name 兜底：老档只有 nickname
     if not d.get("name"):
         d["name"] = d.get("nickname") or ""
@@ -117,13 +122,23 @@ def load(char_id):
         raise SaveError("存档 %s 读不出来（%s）" % (char_id[:6], e))
     if not isinstance(data, dict):
         raise SaveError("存档 %s 格式不对" % char_id[:6])
-    # v2 把类型当成键，一个类型只能有一条；读档时只转换结构，不重掷。
     try:
-        for items in ((data.get("equipped") or {}).values(), data.get("bag") or ()):
+        worn = data.get("equipped") or {}
+        bag = data.get("bag") or []
+        for items in (worn.values(), bag):
             for item in items:
-                if item and isinstance(old := item.get("affixes"), dict):
+                if not item:
+                    continue
+                # v2 用词条类型作键，只转结构、不重掷。
+                if isinstance(old := item.get("affixes"), dict):
                     item["affixes"] = [dict(roll, stat=stat) for stat, roll in old.items()]
-    except (AttributeError, TypeError, ValueError) as e:
+                drop.migrate_tiger_staff(item)
+        for slot, item in list(worn.items()):
+            if item and not gear.can_wear(data, item):
+                # 退回旧装备不算新拾取，满包也不自动出售。
+                bag.append(worn.pop(slot))
+                data["bag"] = bag
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as e:
         raise SaveError("存档 %s 装备格式不对（%s）" % (char_id[:6], e)) from e
     return data
 
@@ -184,6 +199,19 @@ def apply(p, data):
                 p[k] = list(v)
             else:
                 p[k] = v
+    if "artifacts" not in data:
+        # 旧档每个类型最多一件，沿用原列表的编号与培养记录，不重抽。
+        equipped = data.get("artifact")
+        keys = list(dict.fromkeys(data.get("artifacts_owned") or ()))
+        if equipped and equipped not in keys:
+            keys.append(equipped)
+        growth = data.get("artifact_growth") or {}
+        p["artifacts"] = [dict(key=key, growth=dict(growth[key])) if growth.get(key)
+                          else {"key": key} for key in keys]
+        p["active_artifact"] = keys.index(equipped) if equipped in keys else None
+    index = p["active_artifact"]
+    if index is not None and (not isinstance(index, int) or not 0 <= index < len(p["artifacts"])):
+        p["active_artifact"] = None
     # 昵称是唯一可信来源：老档没有 name，不能让它退回职业名
     nick = (data.get("nickname") or data.get("name") or "").strip()
     if nick:

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """收集进度判定。"""
 from zdzm.data import collect as COL
+from zdzm.data import artifacts as A
 
 
 def _state(p):
@@ -29,7 +30,7 @@ def value_of(p, c):
     if t == "instance_count":
         return (p.get("instance_counts") or {}).get(c["instance"], 0)
     if t == "artifact":
-        return 1 if c["artifact"] in (p.get("artifacts_owned") or []) else 0
+        return int(A.owns(p, c["artifact"]))
     if t == "boss_kill":
         return (p.get("boss_kills") or {}).get(c["boss"], 0)
     return st.get(c["key"], 0)

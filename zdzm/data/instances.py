@@ -11,6 +11,7 @@
 
 from zdzm.data.artifacts import DRAGON_PIECES, TIDE_DUST
 
+OX_RAID = "ox"
 
 INSTANCES = {
     "dragon_old": {
@@ -28,8 +29,8 @@ INSTANCES = {
             {"name": "海眼", "waves": [["long_wang"]]},
         ],
     },
-    "ox": {
-        "key": "ox",
+    OX_RAID: {
+        "key": OX_RAID,
         "name": "牛魔旧战场",
         "type": "raid",
         "level": 20,

@@ -4,7 +4,7 @@
 M3 入口：自动推图。
 
     python3 run_campaign.py --seconds 600
-    python3 run_campaign.py --mode farm --stage 2-3
+    python3 tools/dev_campaign.py --mode farm --stage 2-3  # 刷完整的第二区
     python3 run_campaign.py --seconds 3600 --quiet
 """
 import argparse
@@ -88,9 +88,11 @@ def main():
             c(" +%dg" % gold, "dim"), loot))
 
     cur = {"c": None}
-    camp = Campaign(p, rng, mode=args.mode, stage=args.stage,
-                    log_kill=on_kill, say=say)
+    camp = Campaign(p, rng, mode="town" if args.mode == "farm" else "push",
+                    stage=args.stage, log_kill=on_kill, say=say)
     cur["c"] = camp
+    if args.mode == "farm":
+        camp.farm_region(Z.region_of(camp.stage))
 
     print()
     print(c("═══ 造梦终端 · 自动推图 ═══", "bold"))
